@@ -1,0 +1,11 @@
+[package]
+name = "dock-agents"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+dock-term = { path = "../dock-term" }
+which = "7"
+
+[dev-dependencies]
+tempfile = "3"
