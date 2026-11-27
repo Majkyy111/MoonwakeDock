@@ -1,4 +1,4 @@
-use dock_term::{keys_to_bytes, needs_user, SpawnSpec, Terminal};
+use dock_term::{keys_to_bytes, needs_user, read_history_tail, History, SpawnSpec, Terminal};
 use std::{
     thread,
     time::{Duration, Instant},
@@ -97,4 +97,27 @@ fn prompts_waiting_on_the_user_are_detected() {
     for busy in ["✻ Thinking… (esc to interrupt)", "> ", "Compiling dock-term v0.1.0"] {
         assert!(!needs_user(busy), "{busy:?}");
     }
+}
+
+#[test]
+fn history_ring_keeps_the_newest_bytes_under_the_cap() {
+    let dir = std::env::temp_dir().join(format!("dock-term-history-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ring.log");
+    let mut history = History::open(&path, 20).unwrap();
+    for chunk in [b"0123456789".as_slice(), b"abcdefghij", b"KLMNOPQRST", b"uvw"] {
+        history.append(chunk).unwrap();
+    }
+    assert_eq!(read_history_tail(&path, 100).unwrap(), b"KLMNOPQRSTuvw");
+    assert_eq!(read_history_tail(&path, 5).unwrap(), b"STuvw");
+    drop(history);
+    History::open(&path, 20).unwrap().append(b"xyz").unwrap();
+    assert_eq!(read_history_tail(&path, 100).unwrap(), b"KLMNOPQRSTuvwxyz");
+    assert!(read_history_tail(&dir.join("missing.log"), 10).unwrap().is_empty());
+
+    let recorded = dir.join("terminal.log");
+    let terminal = Terminal::spawn_recording(shell("echo recorded-to-disk"), &recorded, 1 << 20).unwrap();
+    assert!(wait_for(Duration::from_secs(15), || terminal.exit_code().is_some() && String::from_utf8_lossy(&read_history_tail(&recorded, 4096).unwrap()).contains("recorded-to-disk")));
+    drop(terminal);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,10 +1,13 @@
+mod history;
+
 use bytes::Bytes;
+pub use history::{read_history_tail, History};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use regex::Regex;
 use std::{
     io::{self, Read, Write},
     num::NonZeroU16,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     thread,
     time::Instant,
@@ -56,6 +59,14 @@ impl vt100::Callbacks for Title {
 
 impl Terminal {
     pub fn spawn(spec: SpawnSpec) -> io::Result<Terminal> {
+        Self::start(spec, None)
+    }
+
+    pub fn spawn_recording(spec: SpawnSpec, history_path: &Path, cap_bytes: u64) -> io::Result<Terminal> {
+        Self::start(spec, Some(History::open(history_path, cap_bytes)?))
+    }
+
+    fn start(spec: SpawnSpec, mut history: Option<History>) -> io::Result<Terminal> {
         let (rows, cols) = (nonzero(spec.rows)?, nonzero(spec.cols)?);
         let pair = native_pty_system().openpty(size(spec.cols, spec.rows)).map_err(other)?;
         let mut command = CommandBuilder::new(&spec.program);
@@ -84,6 +95,9 @@ impl Terminal {
                         let _ = writer.lock().unwrap().write_all(CURSOR_REPLY);
                     }
                     parser.lock().unwrap().process(chunk);
+                    if let Some(history) = &mut history {
+                        let _ = history.append(chunk);
+                    }
                     *last_output.lock().unwrap() = Instant::now();
                     let _ = output.send(Bytes::copy_from_slice(chunk));
                 }
