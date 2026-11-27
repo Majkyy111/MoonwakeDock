@@ -31,7 +31,7 @@ Minimal, low-resource agent control center for Windows and Linux. Built from scr
 | `crates/dock-queue` | prompt/message delivery rules as pure logic: modes now / when-idle / inbox, busy rule, needsUser block, expiry, inbox | Elias Morris |
 | `crates/dockd` | state store, sessions, `/v1` HTTP + SSE, auth, wiring of the other crates | Avery Hayes |
 
-Edit only your own crate. Shared files (`Cargo.toml`, this file) go through Avery. Avery commits; nobody pushes.
+Edit only your own crate. Shared files (`Cargo.toml`, this file) go through Avery. Avery commits and pushes to the private repo `github.com/Majkyy111/MoonwakeDock` (Majky, 2026-11-27: private until finished, then public); nobody else commits or pushes.
 
 ## Contract between crates
 `dock-term` (no dependency on the others):
@@ -72,9 +72,11 @@ pub fn read_usage(usage_file: &Path) -> Option<Usage>;
 - WSL has no Linux distribution installed on the main PC; Linux tests wait for one (Majky to approve `wsl --install`).
 
 ## Progress
-- 2026-11-27 (Majky: "can we start building", then "brief caleb and elias so they get something simple done and you work as well"). `cargo test --workspace` on Windows: 12 passed.
-- `crates/dock-term` (Avery first slice, Elias the rest): the whole contract above is implemented and tested. vt100 is 0.18 (0.15 panicked when reading more than one screen of history); a size of 0 makes spawn/resize return InvalidInput. LEFT: raw-byte ring file for history, Linux run of the tests.
-- `crates/dock-agents` (Caleb): `detect_tools` (claude, codex, one shell entry) and `prepare_launch` for `shell` and `claude` (briefing README + NOTES that is never overwritten, the nine HARBOR_* variables, token never written to disk). Contract addition: `LaunchInput { agent_id, program, session_id, session_name, workspace_id, workspace_name, working_folder, data_dir, api_url, api_token, cols, rows }`. `HARBOR_APP_NAME` stays "Agent Harbor" so existing rules keep applying. LEFT: codex launch, `--resume`, usage hook + `read_usage`, skills plugin dir, mcp-config, `HARBOR_WORKSPACE_FOLDER`, Linux run.
-- `crates/dockd` (Avery): bearer-token API with `GET /v1`, `GET /v1/agents`, `POST /v1/sessions` (shell only, plain shell, not yet through `dock-agents`), `POST /v1/sessions/delete`, `GET /v1/terminal`, `POST /v1/terminal/input` (text and keys). Run: `DOCKD_TOKEN=... cargo run -p dockd` (address `DOCKD_ADDR`, default 127.0.0.1:8870). LEFT: launch through `prepare_launch` (claude sessions), state on disk, prompt/message queue with the busy rule, SSE, `/v1/me`, workspaces.
-- NOT started: web UI, MCP hub, browser. Clippy is not installed on this toolchain.
-- Next steps need Majky's word; Caleb and Elias stopped after their slices.
+- 2026-11-27 night (Majky: "go build engine core"). `cargo test --workspace` on Windows: 24 passed (dock-agents 9, dock-queue 7, dock-term 7, dockd 1 long end-to-end test).
+- `crates/dock-term` (Avery first slice, Elias the rest): the whole contract is implemented and tested; vt100 0.18. IN PROGRESS (Elias): raw-byte ring file for history. LEFT: Linux run.
+- `crates/dock-agents` (Caleb): `detect_tools`; `prepare_launch` for shell, claude (bypass permissions, `--resume`) and codex (bypass, `codex resume`), briefing README + NOTES, HARBOR_* env incl. `HARBOR_WORKSPACE_FOLDER`. `LaunchInput` also has `workspace_folder`, `resume`, `skill_dirs`, `mcp_servers`. IN PROGRESS (Caleb): usage hook + `read_usage`, skills plugin dir, mcp-config. LEFT: Linux run.
+- `crates/dock-queue` (Elias): delivery rules as pure logic (modes, busy 4 s + 0.5 s grace, needsUser block, 10 min expiry, 20/min and 5 waiting limits, inbox, sent list). LEFT: pruning of old deliveries, Claude hook signals as inputs.
+- `crates/dockd` (Avery): owner token + one token per session; workspaces; sessions launched through `dock-agents`; state in `state.json`, queue in `queue.json` (sessions are marked ended after a restart, not resumed yet); `/v1`, `/v1/me`, `/v1/agents`, `/v1/launch-options`, `/v1/workspaces`, `/v1/sessions` (+ delete), `/v1/terminals`, `/v1/terminal` (+ wait, input, ws), `/v1/prompt`, `/v1/prompts`, `/v1/messages`; a first web page at `/` (session list, launch buttons, xterm.js terminal with Majky's copy/scroll/select rules). Run: `DOCKD_TOKEN=... dockd` (`DOCKD_ADDR` default 127.0.0.1:8870, `DOCKD_DATA` default the user data dir), open `http://127.0.0.1:8870/?token=...`.
+- LEFT in dockd: resume sessions after a restart (`--resume`), usage in the API (`/v1/usage`), skills + MCP config passed to sessions, `sendAt` as an ISO time, `/v1/attention`, `/v1/notify`, `/v1/app` + `/v1/state`, SSE, Claude Stop/UserPromptSubmit hooks as a busy signal, the page bundled without a CDN.
+- NOT started: MCP hub, browser, multi-machine view, Discord presence. Clippy is not installed on this toolchain.
+- Not tested by anyone yet: a real Claude or Codex session started from the page; the copy/select keys by hand in a browser.

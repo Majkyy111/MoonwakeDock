@@ -11,6 +11,8 @@ use axum::{
 };
 use dock_agents::{detect_tools, prepare_launch, LaunchInput, Tool};
 use dock_term::{keys_to_bytes, needs_user, Terminal};
+
+mod delivery;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -26,7 +28,11 @@ const BUSY_SECONDS: f64 = 4.0;
 const DEFAULT_WAIT_SECONDS: u64 = 120;
 const FIRST_NAMES: [&str; 16] = ["Avery", "Caleb", "Elias", "Ivy", "Leo", "Maya", "Nora", "Owen", "Ruby", "Theo", "Vera", "Zoe", "Felix", "Lily", "Finn", "Aria"];
 const LAST_NAMES: [&str; 16] = ["Hayes", "Taylor", "Morris", "Harris", "Miller", "Hill", "Clark", "Walker", "Lane", "Baker", "James", "Young", "Gray", "Foster", "Kelly", "Bennett"];
-const ENDPOINTS: [&str; 13] = [
+const ENDPOINTS: [&str; 17] = [
+    "POST /v1/prompt {toSessionId?, text, mode?: now|when-idle|inbox, sendAt?: unix seconds}",
+    "GET /v1/prompts (what you sent, with states)",
+    "POST /v1/messages {toSessionId, text, mode?}",
+    "GET /v1/messages (your inbox; marks it read)",
     "GET /v1",
     "GET /v1/me",
     "GET /v1/agents",
@@ -80,6 +86,7 @@ struct App {
     tools: Arc<Vec<Tool>>,
     stored: Arc<Mutex<Stored>>,
     terminals: Arc<Mutex<BTreeMap<String, Arc<Terminal>>>>,
+    queue: Arc<Mutex<dock_queue::Queue>>,
 }
 
 type Failure = (StatusCode, Json<Value>);
@@ -120,9 +127,16 @@ impl App {
             tools: Arc::new(detect_tools()),
             stored: Arc::new(Mutex::new(stored)),
             terminals: Arc::default(),
+            queue: Arc::new(Mutex::new(fs::read(data_dir.join("queue.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())),
         };
         app.save(&app.stored.lock().unwrap())?;
         Ok(app)
+    }
+
+    fn save_queue(&self) -> io::Result<()> {
+        let pending = self.data_dir.join("queue.tmp");
+        fs::write(&pending, serde_json::to_vec(&*self.queue.lock().unwrap())?)?;
+        fs::rename(pending, self.data_dir.join("queue.json"))
     }
 
     fn save(&self, stored: &Stored) -> io::Result<()> {
@@ -430,6 +444,9 @@ fn router(app: App) -> Router {
         .route("/v1/terminal/wait", get(terminal_wait))
         .route("/v1/terminal/input", post(terminal_input))
         .route("/v1/terminal/ws", get(terminal_ws))
+        .route("/v1/prompt", post(delivery::prompt))
+        .route("/v1/prompts", get(delivery::sent))
+        .route("/v1/messages", get(delivery::inbox).post(delivery::message))
         .layer(middleware::from_fn_with_state(app.clone(), authorize))
         .route("/", get(|| async { axum::response::Html(include_str!("index.html")) }))
         .with_state(app)
@@ -460,6 +477,7 @@ async fn main() {
             }
         }
     });
+    tokio::spawn(delivery::run(app.clone()));
     axum::serve(listener, router(app)).await.expect("server");
 }
 
@@ -528,6 +546,19 @@ mod tests {
         assert_eq!(waited["status"], "waiting");
         let (_, all) = call(&app, "GET", "/v1/terminals?lines=3", "owner", Value::Null).await;
         assert_eq!(all[0]["connection"], "running");
+
+        tokio::spawn(delivery::run(app.clone()));
+        let (status, queued) = call(&app, "POST", "/v1/prompt", "owner", json!({ "toSessionId": id, "text": "echo queued-prompt-ok" })).await;
+        assert_eq!((status, queued["state"].as_str()), (StatusCode::OK, Some("waiting")));
+        let screen = screen_with(&app, "/v1/terminal?lines=80", &token, "Prompt from agent the owner", 1).await;
+        assert!(screen.contains("Prompt from agent the owner") && screen.contains("queued-prompt-ok"), "screen: {screen:?}");
+        let (_, sent) = call(&app, "GET", "/v1/prompts", "owner", Value::Null).await;
+        assert_eq!(sent[0]["state"], "Delivered", "{sent}");
+        assert_eq!(call(&app, "POST", "/v1/messages", "owner", json!({ "toSessionId": id, "text": "note for later", "mode": "inbox" })).await.0, StatusCode::OK);
+        let (_, inbox) = call(&app, "GET", "/v1/messages", &token, Value::Null).await;
+        assert_eq!(inbox[0]["text"], "note for later");
+        assert_eq!(call(&app, "GET", "/v1/messages", &token, Value::Null).await.1, json!([]));
+        assert_eq!(call(&app, "POST", "/v1/prompt", "owner", json!({ "toSessionId": id, "text": "x", "mode": "sideways" })).await.0, StatusCode::BAD_REQUEST);
 
         let reopened = App::open("owner", "http://127.0.0.1:1", data.path()).unwrap();
         let (_, remembered) = call(&reopened, "GET", "/v1/agents", "owner", Value::Null).await;

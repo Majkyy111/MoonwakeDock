@@ -1,0 +1,106 @@
+use crate::{broken, failure, App, Caller, Reply};
+use axum::{extract::State, http::StatusCode, Extension, Json};
+use dock_queue::{Action, Kind, Mode, NewDelivery, Sender, TargetState};
+use dock_term::needs_user;
+use serde::Deserialize;
+use serde_json::json;
+use std::time::{Duration, SystemTime};
+
+const OWNER: &str = "owner";
+const TICK: Duration = Duration::from_millis(250);
+const BEFORE_ENTER: Duration = Duration::from_millis(150);
+const AFTER_INTERRUPT: Duration = Duration::from_millis(400);
+
+fn clock() -> f64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |time| time.as_secs_f64())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outgoing {
+    to_session_id: Option<String>,
+    text: String,
+    mode: Option<String>,
+    send_at: Option<f64>,
+}
+
+fn sender(app: &App, caller: &Caller) -> Result<Sender, crate::Failure> {
+    let Some(id) = &caller.0 else { return Ok(Sender { session_id: OWNER.into(), name: "the owner".into(), workspace: String::new() }) };
+    let record = app.record(id)?;
+    let stored = app.stored.lock().unwrap();
+    let workspace = stored.workspaces.iter().find(|workspace| workspace.id == record.workspace_id).map(|workspace| workspace.name.clone()).unwrap_or_default();
+    Ok(Sender { session_id: record.id, name: record.name, workspace })
+}
+
+fn send(app: &App, caller: &Caller, input: Outgoing, kind: Kind) -> Reply {
+    let mode = match (input.mode.as_deref(), &kind) {
+        (Some("now"), _) | (None, Kind::Message) => Mode::Now,
+        (Some("when-idle"), _) | (None, Kind::Prompt) => Mode::WhenIdle,
+        (Some("inbox"), _) => Mode::Inbox,
+        (Some(other), _) => return Err(failure(StatusCode::BAD_REQUEST, format!("unknown mode: {other}"))),
+    };
+    let to = app.target(caller, input.to_session_id)?;
+    app.record(&to)?;
+    let id = app.queue.lock().unwrap().push(clock(), sender(app, caller)?, NewDelivery { kind, mode, send_at: input.send_at, to, text: input.text }).map_err(|why| failure(StatusCode::TOO_MANY_REQUESTS, why))?;
+    app.save_queue().map_err(broken)?;
+    Ok(Json(json!({ "id": id, "state": "waiting" })))
+}
+
+pub async fn prompt(State(app): State<App>, Extension(caller): Extension<Caller>, Json(input): Json<Outgoing>) -> Reply {
+    send(&app, &caller, input, Kind::Prompt)
+}
+
+pub async fn message(State(app): State<App>, Extension(caller): Extension<Caller>, Json(input): Json<Outgoing>) -> Reply {
+    send(&app, &caller, input, Kind::Message)
+}
+
+pub async fn inbox(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
+    let me = caller.0.as_deref().unwrap_or(OWNER);
+    let mut queue = app.queue.lock().unwrap();
+    let waiting: Vec<_> = queue.inbox(me).into_iter().filter(|delivery| !delivery.read).cloned().collect();
+    let unread = json!(waiting);
+    let ids: Vec<u64> = waiting.iter().map(|delivery| delivery.id).collect();
+    for id in ids {
+        queue.mark_read(id);
+    }
+    drop(queue);
+    app.save_queue().map_err(broken)?;
+    Ok(Json(unread))
+}
+
+pub async fn sent(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
+    Ok(Json(json!(app.queue.lock().unwrap().sent(caller.0.as_deref().unwrap_or(OWNER)))))
+}
+
+pub async fn run(app: App) {
+    loop {
+        tokio::time::sleep(TICK).await;
+        let terminals: Vec<_> = app.terminals.lock().unwrap().iter().map(|(id, terminal)| (id.clone(), terminal.clone())).collect();
+        for (id, terminal) in terminals {
+            let target = TargetState {
+                session_id: id,
+                live: terminal.exit_code().is_none(),
+                seconds_since_output: terminal.seconds_since_output(),
+                needs_user: needs_user(&terminal.screen_text()),
+            };
+            let actions = app.queue.lock().unwrap().due(clock(), &target);
+            for action in actions {
+                let (delivery, text, interrupt) = match action {
+                    Action::Type { id, text, .. } => (id, text, false),
+                    Action::InterruptThenType { id, text, .. } => (id, text, true),
+                };
+                let mut typed = Ok(());
+                if interrupt {
+                    typed = terminal.write(b"\x1b");
+                    tokio::time::sleep(AFTER_INTERRUPT).await;
+                }
+                typed = typed.and_then(|()| terminal.write(text.as_bytes()));
+                tokio::time::sleep(BEFORE_ENTER).await;
+                if let Err(error) = typed.and_then(|()| terminal.write(b"\r")) {
+                    app.queue.lock().unwrap().fail(delivery, &error.to_string());
+                }
+                let _ = app.save_queue();
+            }
+        }
+    }
+}
