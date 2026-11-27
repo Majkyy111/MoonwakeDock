@@ -1,5 +1,8 @@
 use axum::{
-    extract::{Query, Request, State},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Query, Request, State,
+    },
     http::{header::AUTHORIZATION, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -23,7 +26,7 @@ const BUSY_SECONDS: f64 = 4.0;
 const DEFAULT_WAIT_SECONDS: u64 = 120;
 const FIRST_NAMES: [&str; 16] = ["Avery", "Caleb", "Elias", "Ivy", "Leo", "Maya", "Nora", "Owen", "Ruby", "Theo", "Vera", "Zoe", "Felix", "Lily", "Finn", "Aria"];
 const LAST_NAMES: [&str; 16] = ["Hayes", "Taylor", "Morris", "Harris", "Miller", "Hill", "Clark", "Walker", "Lane", "Baker", "James", "Young", "Gray", "Foster", "Kelly", "Bennett"];
-const ENDPOINTS: [&str; 12] = [
+const ENDPOINTS: [&str; 13] = [
     "GET /v1",
     "GET /v1/me",
     "GET /v1/agents",
@@ -36,6 +39,7 @@ const ENDPOINTS: [&str; 12] = [
     "GET /v1/terminal?id=ID&lines=N (no id: your own)",
     "GET /v1/terminal/wait?id=ID&timeout=120",
     "POST /v1/terminal/input {toSessionId?, text?, keys?, submit?}",
+    "GET /v1/terminal/ws?id=ID&token=TOKEN (WebSocket: screen snapshot, then live bytes; send bytes to type, {\"cols\",\"rows\"} to resize)",
 ];
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -179,7 +183,10 @@ impl App {
 }
 
 async fn authorize(State(app): State<App>, mut request: Request, next: Next) -> Response {
-    let sent = request.headers().get(AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer ")).unwrap_or("");
+    let header = request.headers().get(AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer "));
+    let query = request.uri().query().and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("token=")));
+    let sent = header.or(query).unwrap_or("").to_owned();
+    let sent = sent.as_str();
     let caller = if sent == &*app.admin_token {
         Some(Caller(None))
     } else {
@@ -371,6 +378,42 @@ async fn terminal_input(State(app): State<App>, Extension(caller): Extension<Cal
     Ok(Json(json!({ "typed": true })))
 }
 
+#[derive(Deserialize)]
+struct Resize {
+    cols: u16,
+    rows: u16,
+}
+
+async fn terminal_ws(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<TerminalQuery>, upgrade: WebSocketUpgrade) -> Result<Response, Failure> {
+    let terminal = app.terminal(&app.target(&caller, query.id)?)?;
+    Ok(upgrade.on_upgrade(move |socket| attach(socket, terminal)))
+}
+
+async fn attach(mut socket: WebSocket, terminal: Arc<Terminal>) {
+    let mut live = terminal.subscribe();
+    if socket.send(Message::Binary(terminal.snapshot_formatted().into())).await.is_err() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            output = live.recv() => match output {
+                Ok(bytes) => if socket.send(Message::Binary(bytes)).await.is_err() { return },
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => if socket.send(Message::Binary(terminal.snapshot_formatted().into())).await.is_err() { return },
+                Err(_) => return,
+            },
+            input = socket.recv() => match input {
+                Some(Ok(Message::Binary(bytes))) => if terminal.write(&bytes).is_err() { return },
+                Some(Ok(Message::Text(text))) => match serde_json::from_str::<Resize>(&text) {
+                    Ok(size) => { let _ = terminal.resize(size.cols, size.rows); }
+                    Err(_) => if terminal.write(text.as_bytes()).is_err() { return },
+                },
+                Some(Ok(_)) => {}
+                _ => return,
+            },
+        }
+    }
+}
+
 fn router(app: App) -> Router {
     Router::new()
         .route("/v1", get(index))
@@ -384,6 +427,7 @@ fn router(app: App) -> Router {
         .route("/v1/terminal", get(terminal))
         .route("/v1/terminal/wait", get(terminal_wait))
         .route("/v1/terminal/input", post(terminal_input))
+        .route("/v1/terminal/ws", get(terminal_ws))
         .layer(middleware::from_fn_with_state(app.clone(), authorize))
         .with_state(app)
 }
@@ -487,6 +531,29 @@ mod tests {
         assert_eq!(remembered[0]["live"], false);
         assert!(remembered[0]["endedAt"].is_u64());
         assert_eq!(call(&reopened, "GET", "/v1/me", &token, Value::Null).await.0, StatusCode::UNAUTHORIZED);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn({
+            let app = app.clone();
+            async move { axum::serve(listener, router(app)).await.unwrap() }
+        });
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as Wire;
+        assert!(tokio_tungstenite::connect_async(format!("ws://{address}/v1/terminal/ws?id={id}&token=wrong")).await.is_err());
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/v1/terminal/ws?id={id}&token={token}")).await.unwrap();
+        let snapshot = socket.next().await.unwrap().unwrap().into_data();
+        assert!(String::from_utf8_lossy(&snapshot).contains("name=Dock Tester"));
+        socket.send(Wire::Text("{\"cols\":100,\"rows\":30}".into())).await.unwrap();
+        socket.send(Wire::Binary("echo ws-is-live\r".into())).await.unwrap();
+        let mut seen = String::new();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(20) && seen.matches("ws-is-live").count() < 2 {
+            if let Ok(Some(Ok(message))) = tokio::time::timeout(Duration::from_secs(5), socket.next()).await {
+                seen.push_str(&String::from_utf8_lossy(&message.into_data()));
+            }
+        }
+        assert!(seen.matches("ws-is-live").count() >= 2, "stream: {seen:?}");
 
         assert_eq!(call(&app, "POST", "/v1/sessions/delete", "owner", json!({ "sessionId": id })).await.0, StatusCode::OK);
         assert_eq!(call(&app, "GET", &format!("/v1/terminal?id={id}"), "owner", Value::Null).await.0, StatusCode::NOT_FOUND);
