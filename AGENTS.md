@@ -7,7 +7,13 @@ Minimal, low-resource agent control center for Windows and Linux. Built from scr
 - Same `/v1` API paths and field names, `HARBOR_*` env vars, briefing README + NOTES, per-account profile dirs.
 - MCP servers: agents see every tool, a server starts on its first real call, stops after 1-2 min idle, shared where possible.
 - Built-in browser stays: system Chrome over CDP, per-workspace profile, act-and-observe in one call, live resizable view, credential access only with explicit per-site approval.
-- Left out: wallpapers, themes, blur, avatars, Discord presence.
+- Left out: wallpapers, themes, blur, avatars.
+- Discord rich presence is IN the plan (Majky 2026-11-27): the "Playing Agent_Harbor" style card, as a small optional part of the daemon, after the web UI.
+
+## Requirements from Majky (2026-11-27)
+- Terminals in the web UI: the mouse wheel scrolls the terminal's own scrollback and never sends PageUp/keys to the program; Ctrl+A selects the whole prompt line and Backspace/Delete then removes it; Ctrl+C copies when text is selected (and only sends the interrupt when nothing is selected); copy must always work.
+- Claude sessions start in bypass-permissions mode by default (stock mode), as `prepare_launch` already does.
+- He wants one exe he can run in place of Harbor; a window wrapper or an installer can come once it is worth installing.
 - No code comments. Lean code. Never read or write Agent Harbor's own data dir from tests except the read-only paths named in a task.
 
 ## Measured facts to design against
@@ -22,7 +28,8 @@ Minimal, low-resource agent control center for Windows and Linux. Built from scr
 |---|---|---|
 | `crates/dock-term` | PTY spawn (ConPTY + Unix), vt100 screen, scrollback, raw output broadcast, key names to bytes, needsUser regex, busy clock | Elias Morris |
 | `crates/dock-agents` | tool detection, launch lines + env for claude / codex / shell, briefing README + NOTES, usage hook + reader, skills plugin dir, per-session mcp-config | Caleb Taylor |
-| `crates/dockd` | state store, sessions, prompt/message queue, `/v1` HTTP + SSE, auth, wiring | Avery Hayes |
+| `crates/dock-queue` | prompt/message delivery rules as pure logic: modes now / when-idle / inbox, busy rule, needsUser block, expiry, inbox | Elias Morris |
+| `crates/dockd` | state store, sessions, `/v1` HTTP + SSE, auth, wiring of the other crates | Avery Hayes |
 
 Edit only your own crate. Shared files (`Cargo.toml`, this file) go through Avery. Avery commits; nobody pushes.
 

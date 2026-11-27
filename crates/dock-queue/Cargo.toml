@@ -1,0 +1,6 @@
+[package]
+name = "dock-queue"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
