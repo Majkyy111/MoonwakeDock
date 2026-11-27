@@ -9,7 +9,7 @@ fn send(queue: &mut Queue, now: f64, kind: Kind, mode: Mode, text: &str) -> u64 
 }
 
 fn elias(seconds_since_output: f64) -> TargetState {
-    TargetState { session_id: "s-elias".into(), live: true, seconds_since_output, needs_user: false }
+    TargetState { session_id: "s-elias".into(), live: true, seconds_since_output, needs_user: false, turn_working: None }
 }
 
 fn typed_ids(actions: &[Action]) -> Vec<u64> {
@@ -106,4 +106,34 @@ fn queue_round_trips_through_json() {
     send(&mut queue, 0.0, Kind::Message, Mode::Inbox, "saved");
     let saved = serde_json::to_string(&queue).unwrap();
     assert_eq!(serde_json::from_str::<Queue>(&saved).unwrap(), queue);
+}
+
+#[test]
+fn hook_turn_state_replaces_the_output_clock_and_keeps_the_grace() {
+    let mut queue = Queue::default();
+    let hooked = |working: bool, seconds_since_output: f64| TargetState { turn_working: Some(working), ..elias(seconds_since_output) };
+    let prompt = send(&mut queue, 0.0, Kind::Prompt, Mode::WhenIdle, "after the turn");
+    assert!(queue.due(1.0, &hooked(true, 60.0)).is_empty());
+    assert!(queue.due(2.0, &hooked(false, 0.2)).is_empty());
+    assert_eq!(typed_ids(&queue.due(3.0, &hooked(false, 0.6))), vec![prompt]);
+    let message = send(&mut queue, 10.0, Kind::Message, Mode::Now, "heads up");
+    assert!(matches!(&queue.due(10.0, &hooked(true, 30.0))[..], [Action::InterruptThenType { id, .. }] if *id == message));
+}
+
+#[test]
+fn prune_drops_old_finished_deliveries_and_old_read_inbox_items() {
+    let mut queue = Queue::default();
+    let day = 86_400.0;
+    let delivered = send(&mut queue, 0.0, Kind::Prompt, Mode::Now, "done");
+    queue.due(0.0, &elias(30.0));
+    let read_note = send(&mut queue, 0.0, Kind::Message, Mode::Inbox, "read");
+    let unread_note = send(&mut queue, 0.0, Kind::Message, Mode::Inbox, "unread");
+    let waiting = queue.push(0.0, avery(), NewDelivery { kind: Kind::Prompt, mode: Mode::WhenIdle, send_at: Some(30.0 * day), to: "s-elias".into(), text: "later".into() }).unwrap();
+    queue.mark_read(read_note);
+    let ids = |queue: &Queue| queue.sent("s-avery").iter().map(|d| d.id).collect::<Vec<_>>();
+    assert_eq!(queue.prune(day - 1.0), 0);
+    assert_eq!(queue.prune(day + 1.0), 1);
+    assert!(!ids(&queue).contains(&delivered));
+    assert_eq!(queue.prune(8.0 * day), 1);
+    assert_eq!(ids(&queue), vec![unread_note, waiting]);
 }

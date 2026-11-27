@@ -9,10 +9,10 @@ fn shell(script: &str) -> SpawnSpec {
     SpawnSpec {
         program: program.into(),
         args: vec![flag.into(), script.into()],
-        env: Vec::new(),
         cwd: std::env::temp_dir(),
         cols: 100,
         rows: 30,
+        ..Default::default()
     }
 }
 
@@ -38,7 +38,7 @@ fn output_reaches_the_screen_and_the_exit_code_is_reported() {
 #[test]
 fn typed_input_is_run_by_the_shell() {
     let program = if cfg!(windows) { "cmd.exe" } else { "sh" };
-    let terminal = Terminal::spawn(SpawnSpec { program: program.into(), args: Vec::new(), env: Vec::new(), cwd: std::env::temp_dir(), cols: 100, rows: 30 }).unwrap();
+    let terminal = Terminal::spawn(SpawnSpec { program: program.into(), cwd: std::env::temp_dir(), cols: 100, rows: 30, ..Default::default() }).unwrap();
     let mut live = terminal.subscribe();
     terminal.write(b"echo typed-and-run\r").unwrap();
     assert!(wait_for(Duration::from_secs(15), || terminal.screen_text().matches("typed-and-run").count() >= 2), "screen: {:?}", terminal.screen_text());
@@ -120,4 +120,14 @@ fn history_ring_keeps_the_newest_bytes_under_the_cap() {
     assert!(wait_for(Duration::from_secs(15), || terminal.exit_code().is_some() && String::from_utf8_lossy(&read_history_tail(&recorded, 4096).unwrap()).contains("recorded-to-disk")));
     drop(terminal);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn removed_variables_are_not_inherited() {
+    std::env::set_var("DOCK_REMOVE_ME", "inherited-value");
+    let script = if cfg!(windows) { "echo [%DOCK_REMOVE_ME%] [%DOCK_KEEP_ME%]" } else { "echo \"[$DOCK_REMOVE_ME] [$DOCK_KEEP_ME]\"" };
+    let spec = SpawnSpec { env: vec![("DOCK_KEEP_ME".into(), "added-value".into())], env_remove: vec!["DOCK_REMOVE_ME".into()], ..shell(script) };
+    let terminal = Terminal::spawn(spec).unwrap();
+    assert!(wait_for(Duration::from_secs(15), || terminal.exit_code().is_some() && terminal.screen_text().contains("added-value")), "screen: {:?}", terminal.screen_text());
+    assert!(!terminal.screen_text().contains("inherited-value"), "screen: {:?}", terminal.screen_text());
 }

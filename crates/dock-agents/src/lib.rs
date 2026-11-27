@@ -1,17 +1,23 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use dock_term::SpawnSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, ErrorKind, Read},
+    io::{self, ErrorKind, Read, Write},
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const STATUS_OUTPUT_CAP: u64 = 64000;
+const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 const APP_NAME: &str = "Agent Harbor";
 pub const USAGE_HOOK_ARG: &str = "usage-hook";
+const HIDDEN_ENV: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SSE_PORT"];
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Usage {
@@ -63,6 +69,7 @@ pub struct LaunchInput {
     pub resume: Option<String>,
     pub skill_dirs: Vec<PathBuf>,
     pub mcp_servers: serde_json::Map<String, Value>,
+    pub profile_dir: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub api_url: String,
     pub api_token: String,
@@ -181,10 +188,29 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         ("HARBOR_API_TOKEN", input.api_token.clone()),
         ("HARBOR_USAGE_FILE", usage_file.display().to_string()),
     ];
+    let mut env: Vec<(String, String)> = env.into_iter().map(|(key, value)| (key.to_string(), value)).collect();
+    let profile_var = match input.agent_id.as_str() {
+        "claude" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        _ => None,
+    };
+    if let (Some(name), Some(dir)) = (profile_var, &input.profile_dir) {
+        env.push((name.into(), dir.display().to_string()));
+    }
+    let user_status = input.profile_dir.as_deref().filter(|_| input.agent_id == "claude").and_then(user_status_command);
+    if let (Some(command), Some(shell)) = (user_status, status_shell()) {
+        env.extend([("HARBOR_STATUS_COMMAND".into(), command), ("HARBOR_STATUS_SHELL".into(), shell.display().to_string())]);
+    }
+    let env_remove = HIDDEN_ENV
+        .iter()
+        .map(|name| name.to_string())
+        .chain(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).filter(|name| name.starts_with("HARBOR_") && !env.iter().any(|(key, _)| key == name)))
+        .collect();
     Ok(SpawnSpec {
         program: input.program.clone(),
         args,
-        env: env.into_iter().map(|(key, value)| (key.to_string(), value)).collect(),
+        env,
+        env_remove,
         cwd: input.working_folder.clone(),
         cols: input.cols,
         rows: input.rows,
@@ -240,6 +266,63 @@ fn skills_plugin(data_dir: &Path, skill_dirs: &[PathBuf]) -> io::Result<PathBuf>
 fn usage_settings() -> io::Result<String> {
     let exe = std::env::current_exe()?.display().to_string().replace('\\', "/");
     Ok(json!({ "statusLine": { "type": "command", "command": format!("\"{exe}\" {USAGE_HOOK_ARG}") } }).to_string())
+}
+
+pub fn usage_hook(payload: impl Read, mut out: impl Write, env: impl Fn(&str) -> Option<String>) -> io::Result<()> {
+    let mut data = Vec::new();
+    payload.take(1 << 20).read_to_end(&mut data)?;
+    if let Some(file) = env("HARBOR_USAGE_FILE") {
+        let _ = record_usage(&data[..], Path::new(&file));
+    }
+    if let (Some(shell), Some(command)) = (env("HARBOR_STATUS_SHELL"), env("HARBOR_STATUS_COMMAND")) {
+        out.write_all(&run_status_command(&data, Path::new(&shell), &command)?)?;
+    }
+    Ok(())
+}
+
+fn run_status_command(payload: &[u8], shell: &Path, command: &str) -> io::Result<Vec<u8>> {
+    let posix = shell.file_stem().is_some_and(|stem| stem == "bash" || stem == "sh");
+    let args = if posix {
+        vec!["-c".to_string(), command.to_string()]
+    } else {
+        let utf16: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"].map(str::to_string).into_iter().chain([BASE64.encode(utf16)]).collect()
+    };
+    let mut child = Command::new(shell).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let (mut stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let payload = payload.to_vec();
+    thread::spawn(move || stdin.write_all(&payload));
+    let reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = stdout.take(STATUS_OUTPUT_CAP).read_to_end(&mut output);
+        output
+    });
+    let deadline = Instant::now() + STATUS_TIMEOUT;
+    while child.try_wait()?.is_none() {
+        if Instant::now() > deadline {
+            child.kill()?;
+            child.wait()?;
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    reader.join().map_err(|_| io::Error::other("status output reader failed"))
+}
+
+#[cfg(windows)]
+fn status_shell() -> Option<PathBuf> {
+    let git_bash = which::which("git").ok().and_then(|git| Some(git.parent()?.parent()?.join("bin").join("bash.exe"))).filter(|bash| bash.is_file());
+    git_bash.or_else(|| ["pwsh", "powershell"].iter().find_map(|name| which::which(name).ok()))
+}
+
+#[cfg(not(windows))]
+fn status_shell() -> Option<PathBuf> {
+    which::which("sh").ok()
+}
+
+fn user_status_command(profile_dir: &Path) -> Option<String> {
+    let settings: Value = serde_json::from_slice(&fs::read(profile_dir.join("settings.json")).ok()?).ok()?;
+    settings["statusLine"]["command"].as_str().map(str::to_string)
 }
 
 pub fn record_usage(payload: impl Read, usage_file: &Path) -> io::Result<()> {
@@ -335,6 +418,7 @@ mod tests {
             resume: None,
             skill_dirs: Vec::new(),
             mcp_servers: serde_json::Map::new(),
+            profile_dir: None,
             data_dir: data_dir.to_path_buf(),
             api_url: "http://127.0.0.1:9".into(),
             api_token: "secret-token-xyz".into(),
@@ -473,6 +557,26 @@ mod tests {
         let changed = PathBuf::from(&prepare_launch(&claude).unwrap().args[10]);
         assert_ne!(changed, plugin);
         assert!(fs::read_to_string(changed.join("skills/my-skill/SKILL.md")).unwrap().contains("changed"));
+    }
+
+    #[test]
+    fn prepare_launch_sets_profile_dir_and_hides_inherited_env() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("HARBOR_INHERITED_TEST", "1");
+        std::env::set_var("HARBOR_SESSION_ID", "outer-session");
+        let profile = dir.path().join("profile");
+        for (agent, var) in [("claude", Some("CLAUDE_CONFIG_DIR")), ("codex", Some("CODEX_HOME")), ("shell", None)] {
+            let mut launch = input(agent, dir.path(), PathBuf::from(agent));
+            launch.profile_dir = Some(profile.clone());
+            let spec = prepare_launch(&launch).unwrap();
+            let profile_vars: Vec<&str> = spec.env.iter().filter(|(_, value)| *value == profile.display().to_string()).map(|(key, _)| key.as_str()).collect();
+            assert_eq!(profile_vars, var.into_iter().collect::<Vec<_>>());
+            assert!(HIDDEN_ENV.iter().all(|name| spec.env_remove.iter().any(|removed| removed == name)));
+            assert!(spec.env_remove.iter().any(|name| name == "HARBOR_INHERITED_TEST"));
+            assert!(!spec.env_remove.iter().any(|name| name == "HARBOR_SESSION_ID"));
+        }
+        let spec = prepare_launch(&input("claude", dir.path(), PathBuf::from("claude"))).unwrap();
+        assert!(!spec.env.iter().any(|(key, _)| key == "CLAUDE_CONFIG_DIR"));
     }
 
     #[test]

@@ -82,6 +82,7 @@ pub async fn run(app: App) {
                 live: terminal.exit_code().is_none(),
                 seconds_since_output: terminal.seconds_since_output(),
                 needs_user: needs_user(&terminal.screen_text()),
+                turn_working: None,
             };
             let actions = app.queue.lock().unwrap().due(clock(), &target);
             for action in actions {

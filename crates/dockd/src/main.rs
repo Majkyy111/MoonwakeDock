@@ -303,6 +303,7 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
         workspace_name: workspace.name,
         workspace_folder: workspace.folder,
         resume: None,
+        profile_dir: None,
         skill_dirs: Vec::new(),
         mcp_servers: serde_json::Map::new(),
         working_folder: record.working_folder.clone(),

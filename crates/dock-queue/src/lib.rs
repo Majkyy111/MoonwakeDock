@@ -5,6 +5,8 @@ pub const IDLE_GRACE_SECONDS: f64 = 0.5;
 pub const EXPIRY_SECONDS: f64 = 600.0;
 pub const DELIVERIES_PER_MINUTE: usize = 20;
 pub const WAITING_PER_AGENT: usize = 5;
+pub const DONE_KEPT_SECONDS: f64 = 86_400.0;
+pub const READ_INBOX_KEPT_SECONDS: f64 = 7.0 * 86_400.0;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -80,6 +82,7 @@ pub struct TargetState {
     pub live: bool,
     pub seconds_since_output: f64,
     pub needs_user: bool,
+    pub turn_working: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -131,8 +134,10 @@ impl Queue {
         if !target.live || target.needs_user {
             return Vec::new();
         }
-        let busy = target.seconds_since_output < BUSY_SECONDS;
-        let settled = target.seconds_since_output >= BUSY_SECONDS + IDLE_GRACE_SECONDS;
+        let (busy, settled) = match target.turn_working {
+            Some(working) => (working, !working && target.seconds_since_output >= IDLE_GRACE_SECONDS),
+            None => (target.seconds_since_output < BUSY_SECONDS, target.seconds_since_output >= BUSY_SECONDS + IDLE_GRACE_SECONDS),
+        };
         let last_typed = self.deliveries.iter().filter(|d| d.to == target.session_id && !d.in_inbox).filter_map(|d| d.delivered_at).fold(f64::MIN, f64::max);
         let recently_typed = now - last_typed < BUSY_SECONDS + IDLE_GRACE_SECONDS;
         let Some(delivery) = self.deliveries.iter_mut().find(|d| {
@@ -152,6 +157,19 @@ impl Queue {
             delivery.delivered_at = None;
             delivery.in_inbox = delivery.kind == Kind::Message;
         }
+    }
+
+    pub fn prune(&mut self, now: f64) -> usize {
+        let before = self.deliveries.len();
+        self.deliveries.retain(|d| {
+            let age = now - d.created;
+            match (d.in_inbox, &d.state) {
+                (true, _) => !d.read || age <= READ_INBOX_KEPT_SECONDS,
+                (false, State::Waiting) => true,
+                (false, _) => age <= DONE_KEPT_SECONDS,
+            }
+        });
+        before - self.deliveries.len()
     }
 
     pub fn inbox(&self, to: &str) -> Vec<&Delivery> {
