@@ -1,0 +1,16 @@
+[package]
+name = "dockd"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+dock-term = { path = "../dock-term" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
