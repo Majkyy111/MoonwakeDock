@@ -6,7 +6,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use dock_term::{SpawnSpec, Terminal};
+use dock_term::{keys_to_bytes, SpawnSpec, Terminal};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -22,7 +22,7 @@ const ENDPOINTS: [&str; 6] = [
     "POST /v1/sessions {agentId: \"shell\", name?, task?}",
     "POST /v1/sessions/delete {sessionId}",
     "GET /v1/terminal?id=ID",
-    "POST /v1/terminal/input {toSessionId, text, submit?}",
+    "POST /v1/terminal/input {toSessionId, text?, keys?, submit?}",
 ];
 
 struct Session {
@@ -139,14 +139,21 @@ async fn terminal(State(app): State<App>, Query(query): Query<TerminalQuery>) ->
 #[serde(rename_all = "camelCase")]
 struct TerminalInput {
     to_session_id: String,
+    #[serde(default)]
     text: String,
+    #[serde(default)]
+    keys: Vec<String>,
     submit: Option<bool>,
 }
 
 async fn terminal_input(State(app): State<App>, Json(input): Json<TerminalInput>) -> Result<Json<Value>, Failure> {
     let session = app.session(&input.to_session_id)?;
-    let enter = if input.submit.unwrap_or(true) { "\r" } else { "" };
-    session.terminal.write(format!("{}{enter}", input.text).as_bytes()).map_err(|error| failure(StatusCode::CONFLICT, error))?;
+    let mut bytes = input.text.into_bytes();
+    if !bytes.is_empty() && input.submit.unwrap_or(true) {
+        bytes.push(b'\r');
+    }
+    bytes.extend(keys_to_bytes(&input.keys).map_err(|error| failure(StatusCode::BAD_REQUEST, error))?);
+    session.terminal.write(&bytes).map_err(|error| failure(StatusCode::CONFLICT, error))?;
     Ok(Json(json!({ "typed": true })))
 }
 
@@ -206,8 +213,10 @@ mod tests {
         assert_eq!(listed[0]["name"], "test shell");
         assert_eq!(listed[0]["live"], true);
 
-        let (status, _) = call(&app, "POST", "/v1/terminal/input", "secret", json!({ "toSessionId": id, "text": "echo dock-api-works" })).await;
+        let (status, _) = call(&app, "POST", "/v1/terminal/input", "secret", json!({ "toSessionId": id, "text": "echo dock-api-works", "submit": false })).await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(call(&app, "POST", "/v1/terminal/input", "secret", json!({ "toSessionId": id, "keys": ["enter"] })).await.0, StatusCode::OK);
+        assert_eq!(call(&app, "POST", "/v1/terminal/input", "secret", json!({ "toSessionId": id, "keys": ["nope"] })).await.0, StatusCode::BAD_REQUEST);
         let started = Instant::now();
         let mut screen = String::new();
         while started.elapsed() < Duration::from_secs(20) && screen.matches("dock-api-works").count() < 2 {
