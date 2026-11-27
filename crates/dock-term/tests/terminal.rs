@@ -1,4 +1,4 @@
-use dock_term::{SpawnSpec, Terminal};
+use dock_term::{keys_to_bytes, needs_user, SpawnSpec, Terminal};
 use std::{
     thread,
     time::{Duration, Instant},
@@ -46,4 +46,55 @@ fn typed_input_is_run_by_the_shell() {
     terminal.resize(120, 40).unwrap();
     terminal.kill();
     assert!(wait_for(Duration::from_secs(15), || terminal.exit_code().is_some()));
+}
+
+#[test]
+fn scrollback_keeps_lines_that_left_the_screen() {
+    let script = if cfg!(windows) { "for /l %i in (1,1,60) do @echo line-%i" } else { "for i in $(seq 1 60); do echo line-$i; done" };
+    let terminal = Terminal::spawn(shell(script)).unwrap();
+    assert!(wait_for(Duration::from_secs(15), || terminal.exit_code().is_some() && terminal.screen_text().contains("line-60")));
+    let all = terminal.scrollback_text(200);
+    assert!(all.lines().any(|line| line.trim() == "line-1"), "scrollback: {all:?}");
+    assert!(!terminal.screen_text().lines().any(|line| line.trim() == "line-1"));
+    let tail = terminal.scrollback_text(5);
+    assert!(tail.lines().count() <= 5 && tail.contains("line-60"), "tail: {tail:?}");
+}
+
+#[test]
+fn title_and_formatted_snapshot_redraw_the_screen() {
+    let script = if cfg!(windows) { "title dock-title& echo snapshot-text" } else { "printf '\\033]0;dock-title\\007'; echo snapshot-text" };
+    let terminal = Terminal::spawn(shell(script)).unwrap();
+    assert!(wait_for(Duration::from_secs(15), || terminal.screen_text().contains("snapshot-text") && terminal.title().is_some()), "title: {:?}", terminal.title());
+    assert_eq!(terminal.title().as_deref(), Some("dock-title"));
+    let snapshot = terminal.snapshot_formatted();
+    assert!(snapshot.starts_with(b"]2;dock-title"));
+    let mut late_client = vt100::Parser::new(30.try_into().unwrap(), 100.try_into().unwrap(), 0);
+    late_client.process(&snapshot);
+    assert_eq!(late_client.screen().contents(), terminal.screen_text());
+}
+
+#[test]
+fn key_names_become_terminal_bytes() {
+    let keys = |names: &[&str]| keys_to_bytes(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+    assert_eq!(keys(&["enter", "esc", "tab", "shift+tab"]).unwrap(), b"\r\x1b\t\x1b[Z");
+    assert_eq!(keys(&["up", "down", "right", "left", "backspace"]).unwrap(), b"\x1b[A\x1b[B\x1b[C\x1b[D\x7f");
+    assert_eq!(keys(&["ctrl+c", "Ctrl+D", "ctrl+z", "y", "Y", "1"]).unwrap(), b"\x03\x04\x1ayY1");
+    assert!(keys(&["ctrl+1"]).is_err());
+    assert!(keys(&["enter", "hyperspace"]).unwrap_err().contains("hyperspace"));
+}
+
+#[test]
+fn prompts_waiting_on_the_user_are_detected() {
+    for waiting in [
+        "Do you want to proceed?\n❯ 1. Yes\n  2. No",
+        "Would you like to run the following command?",
+        "Overwrite file? [y/N]",
+        "Enter to select · ↑/↓ to navigate · Esc to cancel",
+        "Allow once   Allow always   Deny",
+    ] {
+        assert!(needs_user(waiting), "{waiting:?}");
+    }
+    for busy in ["✻ Thinking… (esc to interrupt)", "> ", "Compiling dock-term v0.1.0"] {
+        assert!(!needs_user(busy), "{busy:?}");
+    }
 }
