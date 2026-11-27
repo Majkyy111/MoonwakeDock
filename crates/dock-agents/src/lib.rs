@@ -1,12 +1,47 @@
 use dock_term::SpawnSpec;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{
     fs,
-    io::{self, ErrorKind},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{self, Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const APP_NAME: &str = "Agent Harbor";
+pub const USAGE_HOOK_ARG: &str = "usage-hook";
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Usage {
+    #[serde(default)]
+    pub rate_limits: RateLimits,
+    pub context: Option<ContextUsage>,
+    pub transcript: Option<String>,
+    pub model: Option<String>,
+    #[serde(rename = "observedAt")]
+    pub observed_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct RateLimits {
+    pub five_hour: Option<RateWindow>,
+    pub seven_day: Option<RateWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateWindow {
+    pub used_percentage: f64,
+    pub resets_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used_percentage: Option<f64>,
+    pub used_tokens: Option<u64>,
+    pub context_window_size: u64,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tool {
@@ -23,7 +58,11 @@ pub struct LaunchInput {
     pub session_name: String,
     pub workspace_id: String,
     pub workspace_name: String,
+    pub workspace_folder: PathBuf,
     pub working_folder: PathBuf,
+    pub resume: Option<String>,
+    pub skill_dirs: Vec<PathBuf>,
+    pub mcp_servers: serde_json::Map<String, Value>,
     pub data_dir: PathBuf,
     pub api_url: String,
     pub api_token: String,
@@ -84,24 +123,44 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
     }
     let briefing_dir = input.data_dir.join("briefings").join(&input.session_id);
     let readme = briefing_dir.join("README.md");
-    let args = match input.agent_id.as_str() {
+    let briefing_arg = briefing_dir.display().to_string();
+    let usage_dir = input.data_dir.join("usage");
+    let usage_file = usage_dir.join(format!("{}.json", input.session_id));
+    let args: Vec<String> = match input.agent_id.as_str() {
         "shell" => Vec::new(),
-        "claude" => vec![
-            "--dangerously-skip-permissions".into(),
-            "--add-dir".into(),
-            briefing_dir.display().to_string(),
-            "--append-system-prompt".into(),
-            format!(
-                "Harbor session {}. You are {}, working in {APP_NAME} workspace {}. Read your individual instructions at {} before working on the user's first task. Opening the terminal does not assign a task; wait without a readiness message.",
-                input.session_id,
-                input.session_name,
-                input.workspace_name,
-                readme.display()
-            ),
-        ],
+        "claude" => {
+            let mut args = vec![
+                "--dangerously-skip-permissions".into(),
+                "--add-dir".into(),
+                briefing_arg,
+                "--append-system-prompt".into(),
+                intro(input, &readme),
+                "--settings".into(),
+                usage_settings()?,
+            ];
+            if !input.mcp_servers.is_empty() {
+                let mcp_dir = input.data_dir.join("mcp");
+                fs::create_dir_all(&mcp_dir)?;
+                let config = mcp_dir.join(format!("claude-mcp-{}.json", input.session_id));
+                fs::write(&config, serde_json::to_vec_pretty(&json!({ "mcpServers": input.mcp_servers }))?)?;
+                args.extend(["--mcp-config".into(), config.display().to_string()]);
+            }
+            if !input.skill_dirs.is_empty() {
+                args.extend(["--plugin-dir".into(), skills_plugin(&input.data_dir, &input.skill_dirs)?.display().to_string()]);
+            }
+            args.extend(input.resume.iter().flat_map(|id| ["--resume".to_string(), id.clone()]));
+            args
+        }
+        "codex" => input
+            .resume
+            .iter()
+            .flat_map(|id| ["resume".to_string(), id.clone()])
+            .chain(["--dangerously-bypass-approvals-and-sandbox".into(), "--add-dir".into(), briefing_arg])
+            .collect(),
         other => return Err(io::Error::new(ErrorKind::Unsupported, format!("no launch for agent {other}"))),
     };
     fs::create_dir_all(&briefing_dir)?;
+    fs::create_dir_all(&usage_dir)?;
     let notes = briefing_dir.join("NOTES.md");
     fs::write(&readme, briefing(input, &notes))?;
     if let Err(error) = fs::OpenOptions::new().write(true).create_new(true).open(&notes) {
@@ -115,10 +174,12 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         ("HARBOR_SESSION_NAME", input.session_name.clone()),
         ("HARBOR_WORKSPACE_ID", input.workspace_id.clone()),
         ("HARBOR_WORKSPACE_NAME", input.workspace_name.clone()),
+        ("HARBOR_WORKSPACE_FOLDER", input.workspace_folder.display().to_string()),
         ("HARBOR_WORKING_FOLDER", input.working_folder.display().to_string()),
         ("HARBOR_CONTEXT_FILE", readme.display().to_string()),
         ("HARBOR_API_URL", input.api_url.clone()),
         ("HARBOR_API_TOKEN", input.api_token.clone()),
+        ("HARBOR_USAGE_FILE", usage_file.display().to_string()),
     ];
     Ok(SpawnSpec {
         program: input.program.clone(),
@@ -128,6 +189,97 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         cols: input.cols,
         rows: input.rows,
     })
+}
+
+fn files_under(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            files_under(&path, files)?;
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn skills_plugin(data_dir: &Path, skill_dirs: &[PathBuf]) -> io::Result<PathBuf> {
+    let mut copies = Vec::new();
+    let mut hasher = DefaultHasher::new();
+    for skill in skill_dirs {
+        let name = skill.file_name().ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "skill dir has no name"))?;
+        let mut files = Vec::new();
+        files_under(skill, &mut files)?;
+        for file in files {
+            let meta = fs::metadata(&file)?;
+            (&file, meta.len(), meta.modified()?).hash(&mut hasher);
+            let target = Path::new("skills").join(name).join(file.strip_prefix(skill).map_err(io::Error::other)?);
+            copies.push((file, target));
+        }
+    }
+    let plugin = data_dir.join("skills-plugin").join(format!("{:016x}", hasher.finish()));
+    let complete = plugin.join(".complete");
+    if complete.exists() {
+        return Ok(plugin);
+    }
+    if plugin.exists() {
+        fs::remove_dir_all(&plugin)?;
+    }
+    for (source, target) in copies {
+        let target = plugin.join(target);
+        fs::create_dir_all(target.parent().unwrap_or(&plugin))?;
+        fs::copy(source, target)?;
+    }
+    fs::create_dir_all(plugin.join(".claude-plugin"))?;
+    let manifest = json!({ "name": "harbor", "version": "1.0.0", "description": "Global skills shared by every agent" });
+    fs::write(plugin.join(".claude-plugin").join("plugin.json"), serde_json::to_vec_pretty(&manifest)?)?;
+    fs::write(complete, "")?;
+    Ok(plugin)
+}
+
+fn usage_settings() -> io::Result<String> {
+    let exe = std::env::current_exe()?.display().to_string().replace('\\', "/");
+    Ok(json!({ "statusLine": { "type": "command", "command": format!("\"{exe}\" {USAGE_HOOK_ARG}") } }).to_string())
+}
+
+pub fn record_usage(payload: impl Read, usage_file: &Path) -> io::Result<()> {
+    let data: Value = serde_json::from_reader(payload.take(1 << 20))?;
+    let window = |name: &str| {
+        let window = &data["rate_limits"][name];
+        let used_percentage = window["used_percentage"].as_f64().filter(|percent| (0.0..=100.0).contains(percent))?;
+        Some(RateWindow { used_percentage, resets_at: window["resets_at"].as_i64()? })
+    };
+    let context_window = &data["context_window"];
+    let usage = Usage {
+        rate_limits: RateLimits { five_hour: window("five_hour"), seven_day: window("seven_day") },
+        context: context_window["context_window_size"].as_u64().filter(|size| *size > 0).map(|context_window_size| ContextUsage {
+            used_percentage: context_window["used_percentage"].as_f64(),
+            used_tokens: context_window["current_usage"].as_object().map(|current| {
+                ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|key| current.get(*key)?.as_u64()).sum()
+            }),
+            context_window_size,
+        }),
+        transcript: data["transcript_path"].as_str().map(str::to_string),
+        model: data["model"]["id"].as_str().map(str::to_string),
+        observed_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64),
+    };
+    let temporary = usage_file.with_extension(format!("{}.tmp", process::id()));
+    fs::write(&temporary, serde_json::to_vec(&usage)?)?;
+    fs::rename(temporary, usage_file)
+}
+
+pub fn read_usage(usage_file: &Path) -> Option<Usage> {
+    serde_json::from_slice(&fs::read(usage_file).ok()?).ok()
+}
+
+fn intro(input: &LaunchInput, readme: &Path) -> String {
+    format!(
+        "Harbor session {}. You are {}, working in {APP_NAME} workspace {}. Read your individual instructions at {} before working on the user's first task. Opening the terminal does not assign a task; wait without a readiness message.",
+        input.session_id,
+        input.session_name,
+        input.workspace_name,
+        readme.display()
+    )
 }
 
 fn briefing(input: &LaunchInput, notes: &Path) -> String {
@@ -178,7 +330,11 @@ mod tests {
             session_name: "Test Agent".into(),
             workspace_id: "ws-1".into(),
             workspace_name: "Test Space".into(),
+            workspace_folder: data_dir.join("ws"),
             working_folder: data_dir.to_path_buf(),
+            resume: None,
+            skill_dirs: Vec::new(),
+            mcp_servers: serde_json::Map::new(),
             data_dir: data_dir.to_path_buf(),
             api_url: "http://127.0.0.1:9".into(),
             api_token: "secret-token-xyz".into(),
@@ -218,11 +374,105 @@ mod tests {
         let names: Vec<&str> = spec.env.iter().map(|(key, _)| key.as_str()).collect();
         assert_eq!(
             names,
-            ["HARBOR_APP_NAME", "HARBOR_SESSION_ID", "HARBOR_SESSION_NAME", "HARBOR_WORKSPACE_ID", "HARBOR_WORKSPACE_NAME", "HARBOR_WORKING_FOLDER", "HARBOR_CONTEXT_FILE", "HARBOR_API_URL", "HARBOR_API_TOKEN"]
+            [
+                "HARBOR_APP_NAME",
+                "HARBOR_SESSION_ID",
+                "HARBOR_SESSION_NAME",
+                "HARBOR_WORKSPACE_ID",
+                "HARBOR_WORKSPACE_NAME",
+                "HARBOR_WORKSPACE_FOLDER",
+                "HARBOR_WORKING_FOLDER",
+                "HARBOR_CONTEXT_FILE",
+                "HARBOR_API_URL",
+                "HARBOR_API_TOKEN",
+                "HARBOR_USAGE_FILE"
+            ]
         );
+        assert!(spec.env.contains(&("HARBOR_WORKSPACE_FOLDER".into(), dir.path().join("ws").display().to_string())));
+        assert!(spec.env.contains(&("HARBOR_USAGE_FILE".into(), dir.path().join("usage").join("1234-abcd.json").display().to_string())));
+        assert!(dir.path().join("usage").is_dir());
+        assert_eq!(spec.args.len(), 7);
+        assert_eq!(spec.args[5], "--settings");
+        let settings: Value = serde_json::from_str(&spec.args[6]).unwrap();
+        let exe = std::env::current_exe().unwrap().display().to_string().replace('\\', "/");
+        assert_eq!(settings["statusLine"]["command"], format!("\"{exe}\" usage-hook"));
         assert!(spec.env.contains(&("HARBOR_CONTEXT_FILE".into(), briefing_dir.join("README.md").display().to_string())));
         assert!(spec.env.contains(&("HARBOR_API_TOKEN".into(), "secret-token-xyz".into())));
         assert_eq!((spec.cwd, spec.cols, spec.rows), (dir.path().to_path_buf(), 100, 30));
+    }
+
+    #[test]
+    fn prepare_launch_resumes_claude_and_codex() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut claude = input("claude", dir.path(), PathBuf::from("claude"));
+        claude.resume = Some("conv-1".into());
+        assert_eq!(prepare_launch(&claude).unwrap().args[7..], ["--resume", "conv-1"]);
+        let mut codex = input("codex", dir.path(), PathBuf::from("codex"));
+        let briefing_dir = dir.path().join("briefings").join("1234-abcd").display().to_string();
+        assert_eq!(prepare_launch(&codex).unwrap().args, ["--dangerously-bypass-approvals-and-sandbox", "--add-dir", &briefing_dir]);
+        codex.resume = Some("conv-2".into());
+        assert_eq!(prepare_launch(&codex).unwrap().args, ["resume", "conv-2", "--dangerously-bypass-approvals-and-sandbox", "--add-dir", &briefing_dir]);
+    }
+
+    #[test]
+    fn record_usage_writes_what_read_usage_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.json");
+        let payload = r#"{"model":{"id":"claude-opus-5-5"},"transcript_path":"C:/t.jsonl",
+            "rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":1796000000},"seven_day":{"used_percentage":150,"resets_at":1796100000}},
+            "context_window":{"context_window_size":200000,"used_percentage":30,"current_usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":30,"output_tokens":99}}}"#;
+        record_usage(payload.as_bytes(), &file).unwrap();
+        let usage = read_usage(&file).unwrap();
+        assert_eq!(usage.rate_limits.five_hour, Some(RateWindow { used_percentage: 12.5, resets_at: 1796000000 }));
+        assert_eq!(usage.rate_limits.seven_day, None);
+        assert_eq!(usage.context, Some(ContextUsage { used_percentage: Some(30.0), used_tokens: Some(60), context_window_size: 200000 }));
+        assert_eq!((usage.model.as_deref(), usage.transcript.as_deref()), (Some("claude-opus-5-5"), Some("C:/t.jsonl")));
+        assert!(usage.observed_at > 1_700_000_000_000);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(record_usage("not json".as_bytes(), &file).is_err());
+    }
+
+    #[test]
+    fn read_usage_reads_harbor_format_and_rejects_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("h.json");
+        fs::write(&file, r#"{"rate_limits":{"seven_day":{"used_percentage":51,"resets_at":1796112000}},"context":{"used_percentage":14,"used_tokens":140767,"context_window_size":1000000},"model":"m","observedAt":1795817880672}"#).unwrap();
+        let usage = read_usage(&file).unwrap();
+        assert_eq!(usage.rate_limits.seven_day.unwrap().used_percentage, 51.0);
+        assert_eq!(usage.rate_limits.five_hour, None);
+        assert_eq!(usage.context.unwrap().used_tokens, Some(140767));
+        assert_eq!((usage.transcript, usage.observed_at), (None, 1795817880672));
+        assert_eq!(read_usage(&dir.path().join("missing.json")), None);
+    }
+
+    #[test]
+    fn prepare_launch_writes_mcp_config_and_skills_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("src").join("my-skill");
+        fs::create_dir_all(skill.join("scripts")).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: my-skill\n---\n").unwrap();
+        fs::write(skill.join("scripts").join("run.py"), "print(1)").unwrap();
+        let mut claude = input("claude", dir.path(), PathBuf::from("claude"));
+        claude.skill_dirs = vec![skill.clone()];
+        claude.mcp_servers.insert("ctx".into(), json!({ "type": "stdio", "command": "npx", "args": ["ctx"] }));
+        claude.resume = Some("conv-1".into());
+        let args = prepare_launch(&claude).unwrap().args;
+        let config_path = dir.path().join("mcp").join("claude-mcp-1234-abcd.json");
+        assert_eq!(args[7..10], ["--mcp-config".to_string(), config_path.display().to_string(), "--plugin-dir".to_string()]);
+        assert_eq!(args[11..], ["--resume", "conv-1"]);
+        let config: Value = serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
+        assert_eq!(config["mcpServers"]["ctx"]["command"], "npx");
+        let plugin = PathBuf::from(&args[10]);
+        assert!(plugin.starts_with(dir.path().join("skills-plugin")));
+        assert_eq!(fs::read_to_string(plugin.join("skills/my-skill/scripts/run.py")).unwrap(), "print(1)");
+        assert!(plugin.join("skills/my-skill/SKILL.md").is_file() && plugin.join(".complete").is_file());
+        let manifest: Value = serde_json::from_slice(&fs::read(plugin.join(".claude-plugin/plugin.json")).unwrap()).unwrap();
+        assert_eq!(manifest["name"], "harbor");
+        assert_eq!(prepare_launch(&claude).unwrap().args[10], args[10]);
+        fs::write(skill.join("SKILL.md"), "---\nname: my-skill\ndescription: changed\n---\n").unwrap();
+        let changed = PathBuf::from(&prepare_launch(&claude).unwrap().args[10]);
+        assert_ne!(changed, plugin);
+        assert!(fs::read_to_string(changed.join("skills/my-skill/SKILL.md")).unwrap().contains("changed"));
     }
 
     #[test]
@@ -239,7 +489,7 @@ mod tests {
     #[test]
     fn prepare_launch_rejects_unknown_agent_and_bad_session_id() {
         let dir = tempfile::tempdir().unwrap();
-        let unknown = prepare_launch(&input("codex", dir.path(), PathBuf::from("codex")));
+        let unknown = prepare_launch(&input("gemini", dir.path(), PathBuf::from("gemini")));
         assert_eq!(unknown.err().unwrap().kind(), ErrorKind::Unsupported);
         let mut escaping = input("shell", dir.path(), PathBuf::from("sh"));
         escaping.session_id = "../x".into();
