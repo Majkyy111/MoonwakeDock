@@ -9,8 +9,8 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use dock_agents::{detect_tools, prepare_launch, LaunchInput, Tool};
-use dock_term::{keys_to_bytes, needs_user, Terminal};
+use dock_agents::{detect_tools, prepare_launch, read_usage, record_usage, LaunchInput, Tool, USAGE_HOOK_ARG};
+use dock_term::{keys_to_bytes, needs_user, read_history_tail, Terminal};
 
 mod delivery;
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,8 @@ use std::{
 const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
 const DEFAULT_WAIT_SECONDS: u64 = 120;
+const HISTORY_CAP_BYTES: u64 = 4 << 20;
+const ATTACH_HISTORY_BYTES: usize = 256 << 10;
 const FIRST_NAMES: [&str; 16] = ["Avery", "Caleb", "Elias", "Ivy", "Leo", "Maya", "Nora", "Owen", "Ruby", "Theo", "Vera", "Zoe", "Felix", "Lily", "Finn", "Aria"];
 const LAST_NAMES: [&str; 16] = ["Hayes", "Taylor", "Morris", "Harris", "Miller", "Hill", "Clark", "Walker", "Lane", "Baker", "James", "Young", "Gray", "Foster", "Kelly", "Bennett"];
 const ENDPOINTS: [&str; 17] = [
@@ -115,7 +117,7 @@ fn human_name(id: &str) -> String {
 
 impl App {
     fn open(admin_token: &str, api_url: &str, data_dir: &Path) -> io::Result<Self> {
-        fs::create_dir_all(data_dir)?;
+        fs::create_dir_all(data_dir.join("terminals"))?;
         let mut stored: Stored = fs::read(data_dir.join("state.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         for session in stored.sessions.iter_mut().filter(|session| session.ended_at.is_none()) {
             session.ended_at = Some(now());
@@ -131,6 +133,10 @@ impl App {
         };
         app.save(&app.stored.lock().unwrap())?;
         Ok(app)
+    }
+
+    fn history_file(&self, id: &str) -> PathBuf {
+        self.data_dir.join("terminals").join(format!("{id}.log"))
     }
 
     fn save_queue(&self) -> io::Result<()> {
@@ -179,6 +185,7 @@ impl App {
             "conversationTitle": running.and_then(|terminal| terminal.title()),
             "createdAt": session.created_at,
             "endedAt": session.ended_at,
+            "usage": read_usage(&self.data_dir.join("usage").join(format!("{}.json", session.id))),
         })
     }
 
@@ -306,7 +313,7 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
         rows: 40,
     })
     .map_err(|error| failure(StatusCode::BAD_REQUEST, error))?;
-    let terminal = Terminal::spawn(spec).map_err(broken)?;
+    let terminal = Terminal::spawn_recording(spec, &app.history_file(&record.id), HISTORY_CAP_BYTES).map_err(broken)?;
     if let Some(task) = &input.task {
         terminal.write(format!("{task}\r").as_bytes()).map_err(broken)?;
     }
@@ -401,14 +408,18 @@ struct Resize {
 }
 
 async fn terminal_ws(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<TerminalQuery>, upgrade: WebSocketUpgrade) -> Result<Response, Failure> {
-    let terminal = app.terminal(&app.target(&caller, query.id)?)?;
-    Ok(upgrade.on_upgrade(move |socket| attach(socket, terminal)))
+    let id = app.target(&caller, query.id)?;
+    let terminal = app.terminal(&id)?;
+    let history = read_history_tail(&app.history_file(&id), ATTACH_HISTORY_BYTES).unwrap_or_default();
+    Ok(upgrade.on_upgrade(move |socket| attach(socket, terminal, history)))
 }
 
-async fn attach(mut socket: WebSocket, terminal: Arc<Terminal>) {
+async fn attach(mut socket: WebSocket, terminal: Arc<Terminal>, history: Vec<u8>) {
     let mut live = terminal.subscribe();
-    if socket.send(Message::Binary(terminal.snapshot_formatted().into())).await.is_err() {
-        return;
+    for bytes in [history, terminal.snapshot_formatted()] {
+        if socket.send(Message::Binary(bytes.into())).await.is_err() {
+            return;
+        }
     }
     loop {
         tokio::select! {
@@ -460,8 +471,18 @@ fn data_home() -> PathBuf {
     }
 }
 
+fn main() {
+    if env::args().nth(1).as_deref() == Some(USAGE_HOOK_ARG) {
+        if let Some(file) = env::var_os("HARBOR_USAGE_FILE") {
+            let _ = record_usage(io::stdin(), Path::new(&file));
+        }
+        return;
+    }
+    serve();
+}
+
 #[tokio::main]
-async fn main() {
+async fn serve() {
     let token = env::var("DOCKD_TOKEN").expect("set DOCKD_TOKEN to the owner's API token");
     let address = env::var("DOCKD_ADDR").unwrap_or_else(|_| "127.0.0.1:8870".into());
     let data_dir = env::var_os("DOCKD_DATA").map_or_else(|| data_home().join(APP_NAME), PathBuf::from);
