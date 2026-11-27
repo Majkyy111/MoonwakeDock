@@ -127,6 +127,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dock-queue"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dock-term"
 version = "0.1.0"
 dependencies = [
@@ -142,10 +150,12 @@ name = "dockd"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "dock-agents",
  "dock-term",
  "http-body-util",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tower",
  "uuid",
