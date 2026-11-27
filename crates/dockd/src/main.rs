@@ -282,6 +282,8 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
         workspace_name: workspace.name,
         workspace_folder: workspace.folder,
         resume: None,
+        skill_dirs: Vec::new(),
+        mcp_servers: serde_json::Map::new(),
         working_folder: record.working_folder.clone(),
         data_dir: app.data_dir.to_path_buf(),
         api_url: app.api_url.to_string(),
@@ -429,6 +431,7 @@ fn router(app: App) -> Router {
         .route("/v1/terminal/input", post(terminal_input))
         .route("/v1/terminal/ws", get(terminal_ws))
         .layer(middleware::from_fn_with_state(app.clone(), authorize))
+        .route("/", get(|| async { axum::response::Html(include_str!("index.html")) }))
         .with_state(app)
 }
 
@@ -498,6 +501,7 @@ mod tests {
         let app = App::open("owner", "http://127.0.0.1:1", data.path()).unwrap();
         assert_eq!(call(&app, "GET", "/v1/agents", "wrong", Value::Null).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(&app, "GET", "/v1/me", "owner", Value::Null).await.1["owner"], true);
+        assert_eq!(call(&app, "GET", "/", "", Value::Null).await.0, StatusCode::OK);
         assert_eq!(call(&app, "POST", "/v1/sessions", "owner", json!({ "agentId": "shell" })).await.0, StatusCode::BAD_REQUEST);
 
         let (status, workspace) = call(&app, "POST", "/v1/workspaces", "owner", json!({ "name": "Test space", "folder": data.path() })).await;
