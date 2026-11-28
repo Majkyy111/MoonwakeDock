@@ -3,4 +3,17 @@ name = "dock-mcp"
 edition.workspace = true
 version.workspace = true
 
+[[bin]]
+name = "mcp-test-server"
+path = "testserver/main.rs"
+test = false
+
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "sync", "time", "rt", "macros"] }
+which = "7"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }

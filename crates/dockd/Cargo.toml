@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 dock-agents = { path = "../dock-agents" }
+dock-mcp = { path = "../dock-mcp" }
 dock-queue = { path = "../dock-queue" }
 dock-term = { path = "../dock-term" }
 serde = { version = "1", features = ["derive"] }

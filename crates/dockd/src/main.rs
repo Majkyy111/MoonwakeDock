@@ -31,16 +31,18 @@ use std::{
 const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
 const STALE_TURN_SECONDS: f64 = 30.0;
+const MCP_IDLE: Duration = Duration::from_secs(90);
 const DEFAULT_WAIT_SECONDS: u64 = 120;
 const SYSTEM_PROMPT_LIMIT: usize = 24_000;
 const HISTORY_CAP_BYTES: u64 = 4 << 20;
 const ATTACH_HISTORY_BYTES: usize = 256 << 10;
 const FIRST_NAMES: [&str; 16] = ["Avery", "Caleb", "Elias", "Ivy", "Leo", "Maya", "Nora", "Owen", "Ruby", "Theo", "Vera", "Zoe", "Felix", "Lily", "Finn", "Aria"];
 const LAST_NAMES: [&str; 16] = ["Hayes", "Taylor", "Morris", "Harris", "Miller", "Hill", "Clark", "Walker", "Lane", "Baker", "James", "Young", "Gray", "Foster", "Kelly", "Bennett"];
-const ENDPOINTS: [&str; 23] = [
+const ENDPOINTS: [&str; 24] = [
     "GET /v1/accounts, POST /v1/accounts {name, agentId: claude|codex, profileDir}",
     "GET /v1/skills, POST /v1/skills [skill folders]",
-    "GET /v1/mcp, POST /v1/mcp {name: server definition} (owner sees definitions, sessions see names)",
+    "GET /v1/mcp (hub status; the owner also sees definitions), POST /v1/mcp {name: server definition}",
+    "POST /mcp/NAME (one MCP JSON-RPC message; stdio servers start on the first real call and stop when idle)",
     "GET /v1/usage",
     "GET /v1/attention",
     "GET /v1/state",
@@ -126,6 +128,7 @@ struct App {
     stored: Arc<Mutex<Stored>>,
     terminals: Arc<Mutex<BTreeMap<String, Arc<Terminal>>>>,
     queue: Arc<Mutex<dock_queue::Queue>>,
+    hub: Arc<dock_mcp::Hub>,
 }
 
 type Failure = (StatusCode, Json<Value>);
@@ -163,8 +166,10 @@ impl App {
             tools: Arc::new(detect_tools()),
             stored: Arc::new(Mutex::new(stored)),
             terminals: Arc::default(),
+            hub: Arc::new(dock_mcp::Hub::new(data_dir.join("mcp-cache"), MCP_IDLE)),
             queue: Arc::new(Mutex::new(fs::read(data_dir.join("queue.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())),
         };
+        app.hub.set_servers(app.stored.lock().unwrap().mcp_servers.clone());
         let open: Vec<SessionRecord> = app.stored.lock().unwrap().sessions.iter().filter(|session| session.ended_at.is_none()).cloned().collect();
         let lost: Vec<String> = open.iter().filter(|record| !resume || app.launch(record, true).is_err()).map(|record| record.id.clone()).collect();
         let mut stored = app.stored.lock().unwrap();
@@ -197,7 +202,7 @@ impl App {
                 model: record.model.clone(),
                 system_prompt: record.system_prompt.clone(),
                 skill_dirs: if claude { stored.skill_dirs.clone() } else { Vec::new() },
-                mcp_servers: if claude { stored.mcp_servers.clone() } else { serde_json::Map::new() },
+                mcp_servers: if claude { self.session_servers(&stored.mcp_servers, &record.token) } else { serde_json::Map::new() },
                 data_dir: self.data_dir.to_path_buf(),
                 api_url: self.api_url.to_string(),
                 api_token: record.token.clone(),
@@ -210,6 +215,11 @@ impl App {
         let terminal = Terminal::spawn_recording(spec, &self.history_file(&record.id), HISTORY_CAP_BYTES).map_err(broken)?;
         self.terminals.lock().unwrap().insert(record.id.clone(), Arc::new(terminal));
         Ok(())
+    }
+
+    fn session_servers(&self, servers: &serde_json::Map<String, Value>, token: &str) -> serde_json::Map<String, Value> {
+        let through_hub = |name: &String| json!({ "type": "http", "url": format!("{}/mcp/{name}", self.api_url), "headers": { "Authorization": format!("Bearer {token}") } });
+        servers.iter().map(|(name, server)| (name.clone(), if server.get("command").is_some() { through_hub(name) } else { server.clone() })).collect()
     }
 
     fn turn_file(&self, id: &str) -> PathBuf {
@@ -406,18 +416,27 @@ async fn set_skills(State(app): State<App>, Json(dirs): Json<Vec<PathBuf>>) -> R
     Ok(Json(json!(stored.skill_dirs)))
 }
 
-async fn mcp(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
-    if caller.0.is_some() {
-        return Ok(Json(json!(app.stored.lock().unwrap().mcp_servers.keys().collect::<Vec<_>>())));
-    }
-    Ok(Json(json!(app.stored.lock().unwrap().mcp_servers)))
+async fn mcp(State(app): State<App>, Extension(caller): Extension<Caller>) -> Json<Value> {
+    let definitions = caller.0.is_none().then(|| app.stored.lock().unwrap().mcp_servers.clone());
+    Json(json!({ "servers": app.hub.status(), "definitions": definitions }))
 }
 
 async fn set_mcp(State(app): State<App>, Json(servers): Json<serde_json::Map<String, Value>>) -> Reply {
     let mut stored = app.stored.lock().unwrap();
     stored.mcp_servers = servers;
     app.save(&stored).map_err(broken)?;
-    Ok(Json(json!(stored.mcp_servers.keys().collect::<Vec<_>>())))
+    app.hub.set_servers(stored.mcp_servers.clone());
+    Ok(Json(json!({ "servers": app.hub.status() })))
+}
+
+async fn mcp_call(State(app): State<App>, axum::extract::Path(name): axum::extract::Path<String>, Json(request): Json<Value>) -> Response {
+    if request.is_array() {
+        return failure(StatusCode::BAD_REQUEST, "send one JSON-RPC message per request").into_response();
+    }
+    match app.hub.handle(&name, request).await {
+        Some(reply) => Json(reply).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
 }
 
 async fn usage(State(app): State<App>) -> Json<Value> {
@@ -639,6 +658,7 @@ fn router(app: App) -> Router {
         .route("/v1/accounts", get(accounts).post(create_account))
         .route("/v1/skills", get(skills).post(set_skills))
         .route("/v1/mcp", get(mcp).post(set_mcp))
+        .route("/mcp/{name}", post(mcp_call))
         .route("/v1/usage", get(usage))
         .route("/v1/attention", get(attention))
         .route("/v1/state", get(state))
@@ -803,8 +823,16 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{created}");
         let id = created["sessionId"].as_str().unwrap().to_owned();
         let token = app.record(&id).unwrap().token;
-        assert_eq!(call(&app, "GET", "/v1/mcp", &token, Value::Null).await.1, json!(["demo"]));
-        assert_eq!(call(&app, "GET", "/v1/mcp", "owner", Value::Null).await.1["demo"]["headers"]["Authorization"], "hidden");
+        let (_, seen) = call(&app, "GET", "/v1/mcp", &token, Value::Null).await;
+        assert_eq!((seen["servers"][0]["name"].as_str(), seen["servers"][0]["running"].as_bool(), seen["definitions"].is_null()), (Some("demo"), Some(false), true));
+        assert_eq!(call(&app, "GET", "/v1/mcp", "owner", Value::Null).await.1["definitions"]["demo"]["headers"]["Authorization"], "hidden");
+        let (status, reply) = call(&app, "POST", "/mcp/nope", &token, json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" })).await;
+        assert_eq!((status, reply["id"].as_i64(), reply["error"].is_object()), (StatusCode::OK, Some(7), true));
+        assert_eq!(call(&app, "POST", "/mcp/demo", &token, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.0, StatusCode::ACCEPTED);
+        assert_eq!(call(&app, "POST", "/mcp/demo", "wrong", json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await.0, StatusCode::UNAUTHORIZED);
+        let through = app.session_servers(&serde_json::from_value(json!({ "local": { "command": "x" }, "remote": { "type": "http", "url": "u" } })).unwrap(), "tok");
+        assert_eq!(through["local"], json!({ "type": "http", "url": "http://127.0.0.1:1/mcp/local", "headers": { "Authorization": "Bearer tok" } }));
+        assert_eq!(through["remote"]["url"], "u");
         let (_, waiting) = call(&app, "GET", &format!("/v1/terminal/wait?id={id}&timeout=20"), "owner", Value::Null).await;
         assert_eq!(waiting["status"], "waiting");
         assert_eq!(call(&app, "GET", "/v1/attention", "owner", Value::Null).await.1[0]["name"], "Stayer");

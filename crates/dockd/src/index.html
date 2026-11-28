@@ -4,58 +4,150 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MoonwakeDock</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/assets/xterm.css">
 <style>
-  :root { --bg: #0d0e12; --panel: #15171d; --line: #262a33; --text: #e6e8ee; --dim: #8b91a1; --accent: #7aa2f7; --ok: #9ece6a; --busy: #e0af68; }
+  :root { --bg: #0e0f12; --panel: #14161a; --raised: #1b1e24; --line: #272b33; --text: #dfe2e8; --dim: #838a98; --accent: #6f9df5; --ok: #8fbf62; --busy: #d9a657; --needs: #e8697d; --mono: "Cascadia Mono", Consolas, monospace; }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); color: var(--text); font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
-  body { display: grid; grid-template-columns: 260px 1fr; }
-  aside { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
-  header { padding: 14px 16px; font-weight: 600; border-bottom: 1px solid var(--line); }
-  #sessions { flex: 1; overflow-y: auto; padding: 8px; }
-  .session { padding: 9px 10px; border-radius: 8px; cursor: pointer; display: grid; grid-template-columns: 10px 1fr auto; gap: 8px; align-items: center; }
-  .session:hover { background: #1c1f27; }
-  .session.active { background: #222633; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); color: var(--text); font: 13px/1.35 "Segoe UI", system-ui, sans-serif; user-select: none; }
+  body { display: grid; grid-template: "side main" 1fr "status status" 24px / 250px 1fr; }
+  button, select, input, textarea { font: inherit; color: var(--text); }
+  button { background: var(--raised); border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; cursor: pointer; }
+  button:hover, button:focus-visible { border-color: var(--accent); outline: none; }
+  select, input:not([type=file]), textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 3px; padding: 4px 6px; }
+  select:focus, input:focus, textarea:focus { border-color: var(--accent); outline: none; }
+  [hidden] { display: none !important; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
   .dot.working { background: var(--busy); }
   .dot.waiting { background: var(--ok); }
-  .session small { color: var(--dim); display: block; }
-  .close { color: var(--dim); background: none; border: 0; cursor: pointer; font-size: 15px; }
-  .close:hover { color: #f7768e; }
-  footer { padding: 10px; border-top: 1px solid var(--line); display: grid; gap: 6px; }
-  button.new { background: #1f2330; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; cursor: pointer; }
-  button.new:hover { border-color: var(--accent); }
-  main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-  #title { padding: 10px 16px; border-bottom: 1px solid var(--line); color: var(--dim); min-height: 41px; }
-  #terminal { flex: 1; min-height: 0; padding: 8px; }
-  #empty { margin: auto; color: var(--dim); }
+  .dot.needs { background: var(--needs); }
+  .x { background: none; border: 0; color: var(--dim); padding: 0 4px; font-size: 14px; line-height: 1; }
+  .x:hover { color: var(--needs); }
+
+  #side { grid-area: side; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  #brand { padding: 8px 12px; font-weight: 600; letter-spacing: .02em; border-bottom: 1px solid var(--line); }
+  #tree { flex: 1; overflow-y: auto; padding: 4px 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  .space { display: flex; align-items: center; gap: 6px; padding: 6px 8px 3px 12px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  .space span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 18px; cursor: pointer; border-left: 2px solid transparent; }
+  .row:hover { background: var(--raised); }
+  .row.open { border-left-color: var(--accent); }
+  .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row small { color: var(--dim); font: 11px var(--mono); }
+  .row .x { visibility: hidden; }
+  .row:hover .x { visibility: visible; }
+  .none { padding: 3px 18px; color: var(--dim); font-size: 12px; }
+  #addSpace { margin: 8px; }
+
+  main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  #tabs { display: flex; align-items: stretch; background: var(--panel); border-bottom: 1px solid var(--line); min-height: 30px; }
+  #tabList { display: flex; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .tab { display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: none; color: var(--dim); white-space: nowrap; }
+  .tab.shown { background: var(--bg); color: var(--text); box-shadow: inset 0 2px 0 var(--line); }
+  .tab.focus { box-shadow: inset 0 2px 0 var(--accent); }
+  .tab small { font: 11px var(--mono); color: var(--dim); }
+  #split { border: 0; border-left: 1px solid var(--line); border-radius: 0; color: var(--dim); }
+  #split.on { color: var(--accent); }
+  #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; }
+  #panes.two { grid-template-columns: 1fr 1fr; }
+  .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-top: 2px solid transparent; }
+  .pane + .pane { border-left: 1px solid var(--line); }
+  #panes.two .pane.focus { border-top-color: var(--accent); }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; min-height: 29px; }
+  .bar b { font-weight: 600; flex: none; }
+  .bar .model { flex: none; font: 600 12px var(--mono); color: var(--accent); border: 1px solid #34435f; border-radius: 3px; padding: 0 6px; }
+  .bar .fact { color: var(--dim); flex: none; }
+  .bar .folder { color: var(--dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; font: 12px var(--mono); }
+  .bar .state { flex: none; font-weight: 600; }
+  .bar .state.working { color: var(--busy); }
+  .bar .state.waiting { color: var(--ok); }
+  .bar .state.needs { color: var(--needs); }
+  .bar .hint { flex: none; color: var(--accent); }
+  .host { flex: 1; min-height: 0; padding: 6px 0 0 8px; position: relative; }
+  .host .term { height: 100%; }
+  .blank { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); }
   .xterm-viewport { scrollbar-color: #2c313d transparent; scrollbar-width: thin; }
-  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 18px; width: min(560px, 92vw); }
+  #park { display: none; }
+
+  #send { display: flex; gap: 6px; align-items: flex-end; padding: 6px 8px; background: var(--panel); border-top: 1px solid var(--line); }
+  #send textarea { flex: 1; resize: none; height: 28px; max-height: 140px; font: 13px var(--mono); user-select: text; }
+  #send select { height: 28px; max-width: 200px; }
+  #send button { height: 28px; }
+  #go { background: var(--accent); border-color: var(--accent); color: #0e0f12; font-weight: 600; }
+
+  #status { grid-area: status; display: flex; align-items: center; gap: 14px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  #usage { display: flex; gap: 14px; flex: 1; min-width: 0; overflow: hidden; }
+  #usage b { color: var(--text); font-weight: 600; }
+  .hot { color: var(--busy); }
+  .full { color: var(--needs); }
+  #status button { border: 0; background: none; color: var(--dim); padding: 0 4px; }
+  #status button.new { color: var(--accent); font-weight: 600; }
+  #note { color: var(--needs); }
+
+  #drawer { position: fixed; right: 0; top: 0; bottom: 24px; width: 380px; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; z-index: 5; }
+  #drawer h4 { margin: 0; padding: 8px 12px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); border-bottom: 1px solid var(--line); display: flex; }
+  #drawer h4 span { flex: 1; }
+  #drawer .list { flex: 1; overflow-y: auto; min-height: 0; user-select: text; }
+  .item { padding: 7px 12px; border-bottom: 1px solid var(--line); }
+  .item .meta { color: var(--dim); font-size: 11px; display: flex; gap: 8px; }
+  .item .meta .Delivered { color: var(--ok); }
+  .item .meta .Waiting { color: var(--busy); }
+  .item .meta .Failed, .item .meta .Expired { color: var(--needs); }
+  .item .text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow: hidden; }
+
+  #menu { position: fixed; z-index: 9; background: var(--raised); border: 1px solid var(--line); border-radius: 3px; padding: 3px; display: grid; min-width: 150px; }
+  #menu button { border: 0; background: none; text-align: left; padding: 5px 10px; }
+  #menu button:hover, #menu button:focus-visible { background: var(--line); }
+
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 16px; width: min(560px, 92vw); }
   dialog::backdrop { background: rgba(0, 0, 0, .55); }
-  dialog h3 { margin: 0 0 12px; }
-  dialog select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; }
-  [hidden] { display: none !important; }
-  #title { display: flex; gap: 10px; align-items: center; white-space: nowrap; overflow: hidden; }
-  #title b { color: var(--text); }
-  #title .model { background: #232a3d; color: var(--accent); border: 1px solid #33405f; border-radius: 6px; padding: 1px 8px; font: 600 12px "Cascadia Mono", Consolas, monospace; }
-  dialog label { display: grid; gap: 5px; margin-bottom: 12px; color: var(--dim); }
-  dialog input:not([type=file]), dialog textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; resize: vertical; }
-  dialog textarea { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+  dialog h3 { margin: 0 0 12px; font-size: 14px; }
+  dialog label { display: grid; gap: 4px; margin-bottom: 10px; color: var(--dim); }
+  dialog textarea { resize: vertical; font: 13px var(--mono); }
   dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 0; padding: 0; }
-  dialog menu button { background: #1f2330; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 16px; cursor: pointer; }
-  dialog menu button.go { background: var(--accent); border-color: var(--accent); color: #0d0e12; font-weight: 600; }
+  dialog menu button { padding: 5px 14px; }
+  dialog menu button.go { background: var(--accent); border-color: var(--accent); color: #0e0f12; font-weight: 600; }
 </style>
 </head>
 <body>
-<aside>
-  <header>MoonwakeDock</header>
-  <div id="sessions"></div>
-  <footer id="launchers"></footer>
+<aside id="side">
+  <div id="brand">MoonwakeDock</div>
+  <div id="tree"></div>
+  <button id="addSpace" title="Add a workspace">+ Workspace</button>
 </aside>
 <main>
-  <div id="title"></div>
-  <div id="terminal"><div id="empty">Start or pick a session.</div></div>
+  <div id="tabs"><div id="tabList"></div><button id="split" title="Two terminals side by side (Alt+\)">Split</button></div>
+  <div id="panes">
+    <section class="pane focus" data-pane="0"><div class="bar"></div><div class="host"></div></section>
+    <section class="pane" data-pane="1" hidden><div class="bar"></div><div class="host"></div></section>
+  </div>
+  <form id="send">
+    <select id="to" title="Who gets it (Alt+P)"></select>
+    <select id="how" title="How it is delivered">
+      <option value="prompt:when-idle">Prompt when idle</option>
+      <option value="prompt:now">Prompt now</option>
+      <option value="message:now">Message now (interrupts)</option>
+      <option value="message:when-idle">Message when idle</option>
+      <option value="message:inbox">Message to its inbox</option>
+    </select>
+    <textarea id="text" placeholder="Prompt or message. Enter sends, Shift+Enter adds a line."></textarea>
+    <button id="go">Send</button>
+  </form>
 </main>
+<footer id="status">
+  <div id="usage"></div>
+  <span id="note"></span>
+  <button id="sentButton" title="What you sent and whether it arrived (Alt+I)">Sent</button>
+  <button id="inboxButton" title="Messages from agents to you (Alt+I)">Inbox</button>
+</footer>
+<aside id="drawer" hidden>
+  <h4><span>Inbox</span><button class="x" id="drawerClose" title="Close (Esc)">×</button></h4>
+  <div class="list" id="inboxList"></div>
+  <h4><span>Sent</span></h4>
+  <div class="list" id="sentList"></div>
+</aside>
+<div id="menu" hidden></div>
+<div id="park"></div>
 <dialog id="launch">
   <form method="dialog">
     <h3 id="launchTitle"></h3>
@@ -70,7 +162,7 @@
       <label>Extra system prompt
         <textarea id="extra" rows="8" placeholder="Added after the session briefing line"></textarea>
       </label>
-      <label class="file">Load from a file <input id="promptFile" type="file" accept=".md,.txt,text/*"></label>
+      <label>Load from a file <input id="promptFile" type="file" accept=".md,.txt,text/*"></label>
     </div>
     <menu>
       <button value="cancel" formnovalidate>Cancel</button>
@@ -78,13 +170,30 @@
     </menu>
   </form>
 </dialog>
+<dialog id="space">
+  <form method="dialog">
+    <h3>New workspace</h3>
+    <label>Name <input id="spaceName" required autocomplete="off"></label>
+    <label>Folder <input id="spaceFolder" required autocomplete="off" placeholder="D:\Projects\something"></label>
+    <menu>
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="add" class="go">Add</button>
+    </menu>
+  </form>
+</dialog>
 <script src="/assets/xterm.js"></script>
 <script src="/assets/addon-fit.js"></script>
 <script>
-const KILL_LINE = "\x05\x15";
+const $ = (id) => document.getElementById(id);
+const CLEAR_KEYS = ["\x0b", "\x15"], CLEAR_ROUNDS = 30, CLEAR_GAP_MS = 6;
+const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you" };
 let token = new URLSearchParams(location.search).get("token") || localStorage.getItem("dockToken") || prompt("MoonwakeDock token");
 localStorage.setItem("dockToken", token);
-let active = null, socket = null, term = null, fit = null, promptSelected = false;
+const saved = JSON.parse(localStorage.getItem("dockLayout") || "{}");
+let sessions = [], spaces = [], tools = [], sent = [];
+let tabs = saved.tabs || [], panes = saved.panes || [null, null], split = !!saved.split, focus = 0;
+let inbox = JSON.parse(localStorage.getItem("dockInbox") || "[]"), inboxSeen = Number(localStorage.getItem("dockInboxSeen") || 0);
+const open = new Map();
 
 async function api(path, body) {
   const reply = await fetch(path, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
@@ -93,131 +202,352 @@ async function api(path, body) {
   if (!reply.ok) throw new Error(data.error || reply.statusText);
   return data;
 }
+const note = (text) => { $("note").textContent = text || ""; if (text) setTimeout(() => $("note").textContent === text && note(""), 6000); };
+const guard = (work) => (...args) => Promise.resolve(work(...args)).catch((error) => note(error.message));
+const node = (tag, className, text) => { const made = document.createElement(tag); if (className) made.className = className; if (text != null) made.textContent = text; return made; };
+const byId = (id) => sessions.find((one) => one.sessionId === id);
+const stateOf = (session) => (session.needsUser ? "needs" : session.status);
+const modelOf = (session) => session.model || session.agentId;
+const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const remember = () => localStorage.setItem("dockLayout", JSON.stringify({ tabs, panes, split }));
 
-function open(session) {
-  if (socket) socket.close();
-  active = session.sessionId;
-  document.getElementById("terminal").innerHTML = "";
-  term = new Terminal({ scrollback: 5000, fontFamily: "Cascadia Mono, Consolas, monospace", fontSize: 14, theme: { background: "#0d0e12" } });
-  fit = new FitAddon.FitAddon();
+function copy(term) {
+  const text = term.getSelection();
+  if (!text) return;
+  navigator.clipboard.writeText(text).catch(() => {
+    const area = Object.assign(node("textarea"), { value: text });
+    document.body.append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  });
+  term.clearSelection();
+}
+
+function attach(id) {
+  if (open.has(id)) return open.get(id);
+  const el = node("div", "term");
+  $("park").append(el);
+  const term = new Terminal({ scrollback: 5000, fontFamily: "Cascadia Mono, Consolas, monospace", fontSize: 14, theme: { background: "#0e0f12", selectionBackground: "#35507f" } });
+  const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  term.open(document.getElementById("terminal"));
-  fit.fit();
-  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/v1/terminal/ws?id=${active}&token=${encodeURIComponent(token)}`);
-  socket.binaryType = "arraybuffer";
-  const send = (text) => socket.readyState === 1 && socket.send(new TextEncoder().encode(text));
-  socket.onopen = () => socket.send(JSON.stringify({ cols: term.cols, rows: term.rows }));
-  socket.onmessage = (event) => term.write(new Uint8Array(event.data));
+  term.open(el);
+  const one = { id, el, term, fit, socket: null, selected: false };
+  const send = (text) => one.socket?.readyState === 1 && one.socket.send(new TextEncoder().encode(text));
+  const select = (on) => { if (one.selected !== on) { one.selected = on; bars(); } };
+  const clear = async () => {
+    if (byId(id)?.agentId === "shell") return send("\x1b");
+    for (let round = 0; round < CLEAR_ROUNDS; round++) for (const key of CLEAR_KEYS) { send(key); await new Promise((done) => setTimeout(done, CLEAR_GAP_MS)); }
+  };
+  one.connect = () => {
+    const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/v1/terminal/ws?id=${id}&token=${encodeURIComponent(token)}`);
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => { term.reset(); socket.send(JSON.stringify({ cols: term.cols, rows: term.rows })); };
+    socket.onmessage = (event) => term.write(new Uint8Array(event.data));
+    socket.onclose = () => { if (one.socket === socket) one.socket = null; };
+    one.socket = socket;
+  };
   term.onData(send);
-  term.onResize(({ cols, rows }) => socket.readyState === 1 && socket.send(JSON.stringify({ cols, rows })));
+  term.onResize(({ cols, rows }) => one.socket?.readyState === 1 && one.socket.send(JSON.stringify({ cols, rows })));
+  term.attachCustomWheelEventHandler((event) => {
+    term.scrollLines(Math.sign(event.deltaY) * Math.max(1, Math.round(Math.abs(event.deltaY) / 40)));
+    return false;
+  });
   term.attachCustomKeyEventHandler((event) => {
     if (event.type !== "keydown") return true;
+    if (event.altKey && !event.ctrlKey) return false;
     const key = event.key.toLowerCase();
-    if (event.ctrlKey && key === "c" && term.hasSelection()) {
-      navigator.clipboard.writeText(term.getSelection());
-      term.clearSelection();
-      return false;
-    }
+    if (event.ctrlKey && key === "c" && term.hasSelection()) { copy(term); event.preventDefault(); return false; }
     if (event.ctrlKey && key === "v") return false;
-    if (event.ctrlKey && key === "a") { promptSelected = true; return false; }
-    if (promptSelected && (key === "backspace" || key === "delete")) { promptSelected = false; send(KILL_LINE); return false; }
-    promptSelected = false;
+    if (event.ctrlKey && !event.shiftKey && key === "a") { select(true); event.preventDefault(); return false; }
+    if (one.selected) {
+      if (key === "backspace" || key === "delete") { clear(); select(false); event.preventDefault(); return false; }
+      if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) clear();
+      if (!["control", "shift", "alt", "meta"].includes(key)) select(false);
+    }
     return true;
   });
-  term.focus();
-  refresh();
+  el.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    if (term.hasSelection()) copy(term);
+    else navigator.clipboard.readText().then((text) => text && term.paste(text)).catch(() => note("Paste was blocked; use Ctrl+V"));
+  });
+  el.addEventListener("focusin", () => { const pane = panes.indexOf(id); if (pane >= 0 && pane !== focus) { focus = pane; chrome(); } });
+  one.connect();
+  open.set(id, one);
+  return one;
 }
 
-document.addEventListener("paste", (event) => {
-  if (!term || !socket || socket.readyState !== 1) return;
-  socket.send(new TextEncoder().encode(event.clipboardData.getData("text")));
-  event.preventDefault();
-});
-addEventListener("resize", () => fit && fit.fit());
+function show(id, pane = focus) {
+  if (!tabs.includes(id)) tabs.push(id);
+  if (split && panes[pane] && !panes[1 - pane] && !panes.includes(id)) pane = 1 - pane;
+  const other = 1 - pane;
+  if (panes[other] === id) panes[other] = panes[pane];
+  panes[pane] = id;
+  focus = pane;
+  layout();
+  open.get(id)?.term.focus();
+}
 
-async function refresh() {
-  let sessions;
-  try { sessions = await api("/v1/agents"); } catch (error) { document.getElementById("title").textContent = error.message; return; }
-  const list = document.getElementById("sessions");
-  list.innerHTML = "";
-  for (const session of sessions.filter((one) => one.live)) {
-    const row = document.createElement("div");
-    row.className = "session" + (session.sessionId === active ? " active" : "");
-    row.innerHTML = `<span class="dot ${session.status}"></span><span></span><button class="close" title="Close session">×</button>`;
-    row.children[1].textContent = session.name;
-    const detail = document.createElement("small");
-    detail.textContent = `${session.model || session.agentId} · ${session.needsUser ? "needs you" : session.status}`;
-    row.children[1].append(detail);
-    row.onclick = () => open(session);
-    row.children[2].onclick = async (event) => { event.stopPropagation(); await api("/v1/sessions/delete", { sessionId: session.sessionId }); if (active === session.sessionId) location.reload(); else refresh(); };
-    list.append(row);
-    if (session.sessionId === active) {
-      const context = session.usage?.context?.used_percentage;
-      const facts = [session.accountName, session.workspaceName, session.workingFolder, context != null && `context ${Math.round(context)}%`].filter(Boolean);
-      const title = document.getElementById("title");
-      title.innerHTML = `<b></b><span class="model"></span><span></span>`;
-      title.children[0].textContent = session.name;
-      title.children[1].textContent = session.model || session.agentId;
-      title.children[2].textContent = facts.join(" · ");
+function closeTab(id) {
+  const one = open.get(id);
+  if (one) { one.socket?.close(); one.term.dispose(); one.el.remove(); open.delete(id); }
+  tabs = tabs.filter((tab) => tab !== id);
+  panes = panes.map((shown) => (shown === id ? tabs.find((tab) => !panes.includes(tab)) || null : shown));
+  layout();
+}
+
+function layout() {
+  tabs = tabs.filter(byId);
+  panes = panes.map((id) => (tabs.includes(id) ? id : null));
+  if (!split) { panes = [panes[focus] || panes[0] || panes[1], null]; focus = 0; }
+  $("panes").classList.toggle("two", split);
+  $("split").classList.toggle("on", split);
+  document.querySelectorAll(".pane").forEach((pane, index) => {
+    pane.hidden = index === 1 && !split;
+    const host = pane.querySelector(".host"), id = panes[index];
+    const one = id && attach(id);
+    for (const child of [...host.children]) if (child !== one?.el) (child.classList.contains("term") ? $("park") : document.createDocumentFragment()).append(child);
+    if (one && one.el.parentNode !== host) host.append(one.el);
+    if (!one) host.append(node("div", "blank", tabs.length ? "Pick a tab." : "Pick a session on the left, or start one with + (Alt+N)."));
+  });
+  for (const [id, one] of open) if (!panes.includes(id)) $("park").append(one.el);
+  remember();
+  chrome();
+  requestAnimationFrame(refit);
+}
+
+function refit() {
+  for (const id of panes) {
+    const one = id && open.get(id);
+    if (one && one.el.offsetWidth) one.fit.fit();
+  }
+}
+
+function bars() {
+  document.querySelectorAll(".pane").forEach((pane, index) => {
+    pane.classList.toggle("focus", index === focus);
+    const bar = pane.querySelector(".bar"), session = byId(panes[index]);
+    bar.replaceChildren();
+    if (!session) return;
+    const state = stateOf(session), context = session.usage?.context?.used_percentage;
+    const context_class = context >= 85 ? " full" : context >= 60 ? " hot" : "";
+    const end = node("button", "x", "×");
+    end.title = "End this session";
+    end.onclick = guard(() => endSession(session));
+    bar.append(node("span", "dot " + state), node("b", "", session.name), node("span", "model", modelOf(session)), node("span", "fact", session.accountName || "default login"),
+      Object.assign(node("span", "folder", session.workingFolder), { title: session.workingFolder }),
+      node("span", "fact" + context_class, context == null ? "context n/a" : `context ${Math.round(context)}%`), node("span", "state " + state, STATE_TEXT[state]));
+    if (open.get(session.sessionId)?.selected) bar.append(node("span", "hint", "prompt selected: Backspace clears it"));
+    bar.append(end);
+  });
+}
+
+function chrome() {
+  const tree = $("tree");
+  tree.replaceChildren();
+  const live = sessions.filter((one) => one.live);
+  for (const space of spaces) {
+    const head = node("div", "space"), add = node("button", "x", "+");
+    head.append(Object.assign(node("span", "", space.name), { title: space.folder }), add);
+    add.title = `New session in ${space.name}`;
+    add.onclick = (event) => launchMenu(space.id, event.currentTarget);
+    tree.append(head);
+    const mine = live.filter((one) => one.workspaceId === space.id);
+    if (!mine.length) tree.append(node("div", "none", "no sessions"));
+    for (const session of mine) {
+      const row = node("div", "row" + (panes.includes(session.sessionId) ? " open" : "")), end = node("button", "x", "×");
+      end.title = "End this session";
+      end.onclick = guard((event) => { event.stopPropagation(); return endSession(session); });
+      row.append(node("span", "dot " + stateOf(session)), node("span", "name", session.name), node("small", "", modelOf(session)), end);
+      row.title = `${session.name} · ${modelOf(session)} · ${STATE_TEXT[stateOf(session)]}\n${session.workingFolder}`;
+      row.onclick = () => show(session.sessionId);
+      tree.append(row);
     }
   }
+  if (!spaces.length) tree.append(node("div", "none", "Add a workspace to start."));
+  const list = $("tabList");
+  list.replaceChildren();
+  tabs.forEach((id, index) => {
+    const session = byId(id);
+    if (!session) return;
+    const tab = node("button", "tab" + (panes.includes(id) ? " shown" : "") + (panes[focus] === id ? " focus" : "")), close = node("span", "x", "×");
+    tab.title = `Alt+${index + 1}`;
+    close.title = "Close the tab (the session keeps running)";
+    close.onclick = (event) => { event.stopPropagation(); closeTab(id); };
+    tab.append(node("span", "dot " + stateOf(session)), node("span", "", session.name), node("small", "", modelOf(session)), close);
+    tab.onclick = () => show(id);
+    list.append(tab);
+  });
+  bars();
+  const to = $("to"), wanted = to.value, options = [new Option(`Focused: ${byId(panes[focus])?.name || "none"}`, ""), ...live.map((one) => new Option(`${one.name} (${one.workspaceName || "?"})`, one.sessionId))];
+  to.replaceChildren(...options);
+  to.value = live.some((one) => one.sessionId === wanted) ? wanted : "";
 }
 
-async function workspace() {
-  let workspaces = await api("/v1/workspaces");
-  if (!workspaces.length) {
-    const folder = prompt("Folder for the first workspace", "D:\\Projects");
-    if (!folder) return null;
-    workspaces = [await api("/v1/workspaces", { name: folder.split(/[\\/]/).filter(Boolean).pop(), folder })];
-  }
-  return workspaces[0].id;
+async function endSession(session) {
+  if (!confirm(`End ${session.name}? Its terminal is closed.`)) return;
+  await api("/v1/sessions/delete", { sessionId: session.sessionId });
+  closeTab(session.sessionId);
+  await refresh();
 }
 
-async function start(options) {
-  const workspaceId = await workspace();
-  if (!workspaceId) return;
-  try { open(await api("/v1/sessions", { ...options, workspaceId })); } catch (error) { alert(error.message); }
+function launchMenu(workspaceId, anchor) {
+  const menu = $("menu"), box = anchor.getBoundingClientRect();
+  menu.replaceChildren(...tools.map((tool) => {
+    const button = node("button", "", `New ${tool.name}`);
+    button.onclick = () => { menu.hidden = true; if (tool.agentId === "shell") start({ agentId: "shell" }, workspaceId); else configure(tool, workspaceId); };
+    return button;
+  }));
+  menu.style.left = Math.min(box.left, innerWidth - 170) + "px";
+  menu.style.top = box.bottom + 2 + "px";
+  menu.hidden = false;
+  menu.firstChild?.focus();
 }
 
-const dialog = document.getElementById("launch");
-const model = document.getElementById("model"), extra = document.getElementById("extra");
-async function configure(tool) {
-  const saved = JSON.parse(localStorage.getItem("dockLaunch:" + tool.agentId) || "{}");
+const start = guard(async (options, workspaceId) => {
+  const session = await api("/v1/sessions", { ...options, workspaceId });
+  await refresh();
+  show(session.sessionId);
+});
+
+const dialog = $("launch"), model = $("model"), extra = $("extra");
+const configure = guard(async (tool, workspaceId) => {
+  const last = JSON.parse(localStorage.getItem("dockLaunch:" + tool.agentId) || "{}");
   const accounts = (await api("/v1/accounts")).filter((one) => one.agentId === tool.agentId);
-  const account = document.getElementById("account");
+  const account = $("account");
   account.replaceChildren(new Option("default login", ""), ...accounts.map((one) => new Option(one.name, one.id)));
-  account.value = accounts.some((one) => one.id === saved.accountId) ? saved.accountId : "";
-  document.getElementById("accountPart").hidden = !accounts.length;
-  document.getElementById("launchTitle").textContent = `New ${tool.name}`;
-  model.value = saved.model || "";
-  extra.value = saved.systemPrompt || "";
-  document.getElementById("promptPart").hidden = tool.agentId !== "claude";
+  account.value = accounts.some((one) => one.id === last.accountId) ? last.accountId : "";
+  $("accountPart").hidden = !accounts.length;
+  $("launchTitle").textContent = `New ${tool.name} in ${spaces.find((one) => one.id === workspaceId)?.name || "workspace"}`;
+  model.value = last.model || "";
+  extra.value = last.systemPrompt || "";
+  $("promptPart").hidden = tool.agentId !== "claude";
   dialog.returnValue = "";
   dialog.onclose = () => {
     if (dialog.returnValue !== "start") return;
     const chosen = { model: model.value.trim(), systemPrompt: tool.agentId === "claude" ? extra.value : "", accountId: account.value || undefined };
     localStorage.setItem("dockLaunch:" + tool.agentId, JSON.stringify(chosen));
-    start({ agentId: tool.agentId, ...chosen });
+    start({ agentId: tool.agentId, ...chosen }, workspaceId);
   };
   dialog.showModal();
-}
-document.getElementById("promptFile").onchange = async (event) => {
+});
+$("promptFile").onchange = async (event) => {
   const file = event.target.files[0];
   if (file) extra.value = await file.text();
   event.target.value = "";
 };
 
-api("/v1/launch-options").then((tools) => {
-  for (const tool of tools) {
-    const button = document.createElement("button");
-    button.className = "new";
-    button.textContent = `New ${tool.name}`;
-    button.onclick = () => (tool.agentId === "shell" ? start({ agentId: "shell" }) : configure(tool));
-    document.getElementById("launchers").append(button);
-  }
+$("addSpace").onclick = () => { $("spaceName").value = $("spaceFolder").value = ""; $("space").returnValue = ""; $("space").showModal(); };
+$("space").onclose = guard(async () => {
+  if ($("space").returnValue !== "add") return;
+  await api("/v1/workspaces", { name: $("spaceName").value.trim(), folder: $("spaceFolder").value.trim() });
+  await refresh();
 });
-refresh();
+
+function usageStrip(report) {
+  const groups = new Map();
+  for (const one of report.sessions) {
+    const name = sessions.find((session) => session.sessionId === one.sessionId)?.accountName || "default login";
+    if (!groups.has(name) || groups.get(name).observedAt < one.usage.observedAt) groups.set(name, one.usage);
+  }
+  const part = (label, window) => {
+    const used = window?.used_percentage, span = node("span", used >= 90 ? "full" : used >= 70 ? "hot" : "", used == null ? `${label} n/a` : `${label} ${Math.round(used)}%`);
+    if (window?.resets_at) span.title = `resets ${new Date(window.resets_at * 1000).toLocaleString()}`;
+    return span;
+  };
+  const strip = $("usage");
+  strip.replaceChildren(...[...groups].map(([name, usage]) => {
+    const item = node("span");
+    item.append(node("b", "", name), " ", part("5h", usage.rate_limits?.five_hour), " · ", part("week", usage.rate_limits?.seven_day));
+    return item;
+  }));
+  if (!groups.size) strip.textContent = "usage: no agent has reported yet";
+}
+
+function stateName(delivery) { return typeof delivery.state === "string" ? delivery.state : Object.keys(delivery.state)[0]; }
+function drawer() {
+  const item = (who, when, text, state, reason) => {
+    const made = node("div", "item"), meta = node("div", "meta");
+    meta.append(node("span", "", who), node("span", "", clock(when)));
+    if (state) meta.append(Object.assign(node("span", state, state.toLowerCase()), { title: reason || "" }));
+    made.append(meta, node("div", "text", text));
+    return made;
+  };
+  $("inboxList").replaceChildren(...inbox.slice().reverse().map((one) => item(one.from, one.created, one.text)));
+  if (!inbox.length) $("inboxList").append(node("div", "none", "Nothing from agents yet."));
+  $("sentList").replaceChildren(...sent.slice().reverse().slice(0, 50).map((one) => item(`to ${byId(one.to)?.name || one.to.slice(0, 8)} · ${one.kind.toLowerCase()}`, one.created, one.text, stateName(one), one.state.Failed)));
+  if (!sent.length) $("sentList").append(node("div", "none", "Nothing sent yet."));
+  const unseen = inbox.filter((one) => one.created > inboxSeen).length, waiting = sent.filter((one) => stateName(one) === "Waiting").length;
+  $("inboxButton").textContent = unseen ? `Inbox (${unseen})` : "Inbox";
+  $("inboxButton").className = unseen ? "new" : "";
+  $("sentButton").textContent = waiting ? `Sent (${waiting} waiting)` : "Sent";
+}
+function toggleDrawer(force) {
+  const box = $("drawer");
+  box.hidden = force === undefined ? !box.hidden : !force;
+  if (!box.hidden) { inboxSeen = Date.now() / 1000; localStorage.setItem("dockInboxSeen", inboxSeen); drawer(); }
+}
+$("inboxButton").onclick = $("sentButton").onclick = () => toggleDrawer();
+$("drawerClose").onclick = () => toggleDrawer(false);
+
+$("send").onsubmit = guard(async (event) => {
+  event.preventDefault();
+  const text = $("text").value, toSessionId = $("to").value || panes[focus], [kind, mode] = $("how").value.split(":");
+  if (!text.trim()) return;
+  if (!toSessionId) return note("Pick who gets it");
+  await api(kind === "prompt" ? "/v1/prompt" : "/v1/messages", { toSessionId, text, mode });
+  $("text").value = "";
+  grow();
+  await mail();
+});
+const grow = () => { const area = $("text"); area.style.height = "28px"; area.style.height = Math.min(area.scrollHeight + 2, 140) + "px"; refit(); };
+$("text").oninput = grow;
+$("text").onkeydown = (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("send").requestSubmit(); } };
+
+async function refresh() {
+  try {
+    [sessions, spaces] = await Promise.all([api("/v1/agents"), api("/v1/workspaces")]);
+    for (const [id, one] of open) if (!one.socket && byId(id)?.live) one.connect();
+    for (const id of [...open.keys()]) if (!byId(id)?.live) closeTab(id);
+    if (tabs.some((id) => !byId(id)?.live)) { tabs = tabs.filter((id) => byId(id)?.live); layout(); } else chrome();
+  } catch (error) { note(error.message); }
+}
+async function mail() {
+  try {
+    const [fresh, mine, report] = await Promise.all([api("/v1/messages"), api("/v1/prompts"), api("/v1/usage")]);
+    if (fresh.length) {
+      inbox = inbox.concat(fresh.map((one) => ({ id: one.id, from: one.from.name, text: one.text, created: one.created }))).slice(-200);
+      localStorage.setItem("dockInbox", JSON.stringify(inbox));
+    }
+    sent = mine;
+    usageStrip(report);
+    drawer();
+  } catch (error) { note(error.message); }
+}
+
+$("split").onclick = () => { split = !split; if (split && !panes[1]) panes[1] = tabs.find((id) => !panes.includes(id)) || null; layout(); };
+document.querySelectorAll(".pane").forEach((pane, index) => pane.addEventListener("pointerdown", () => { if (focus !== index) { focus = index; chrome(); } }));
+addEventListener("resize", refit);
+new ResizeObserver(refit).observe($("panes"));
+document.addEventListener("pointerdown", (event) => { if (!$("menu").contains(event.target) && !event.target.closest(".space")) $("menu").hidden = true; });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") { $("menu").hidden = true; if (!$("drawer").hidden) toggleDrawer(false); return; }
+  if (!event.altKey || event.ctrlKey || document.querySelector("dialog[open]")) return;
+  const key = event.key.toLowerCase(), space = byId(panes[focus])?.workspaceId || spaces[0]?.id;
+  const done = { "\\": () => $("split").click(), p: () => $("text").focus(), i: () => toggleDrawer(), w: () => panes[focus] && closeTab(panes[focus]),
+    n: () => space && launchMenu(space, $("tree").querySelector(".space button") || $("addSpace")),
+    arrowleft: () => split && open.get(panes[focus = 0])?.term.focus(), arrowright: () => split && open.get(panes[focus = 1])?.term.focus() }[key];
+  const tab = /^[1-9]$/.test(key) && tabs[key - 1];
+  if (!done && !tab) return;
+  event.preventDefault();
+  if (tab) show(tab); else done();
+  chrome();
+});
+
+guard(async () => { tools = await api("/v1/launch-options"); await refresh(); layout(); await mail(); })();
 setInterval(refresh, 2000);
+setInterval(mail, 4000);
 </script>
 </body>
 </html>
