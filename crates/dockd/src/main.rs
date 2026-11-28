@@ -17,12 +17,14 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use dock_agents::{detect_tools, prepare_launch, read_turn, read_usage, presence::Presence, tokens::{short, TokenCount, Totals}, turn_hook, usage_hook, LaunchInput, Tool, Usage, TURN_HOOK_ARG, USAGE_HOOK_ARG};
+use dock_agents::{detect_tools, prepare_launch, read_turn, read_usage, presence::Presence, secret::{protect, unprotect}, Provider, tokens::{short, TokenCount, Totals}, turn_hook, usage_hook, LaunchInput, Tool, Usage, TURN_HOOK_ARG, USAGE_HOOK_ARG};
 use dock_term::{keys_to_bytes, needs_user, read_history_tail, Terminal};
 
 mod delivery;
 #[cfg(windows)]
 mod install;
+#[cfg(windows)]
+mod lan;
 #[cfg(windows)]
 mod shell;
 use serde::{Deserialize, Serialize};
@@ -39,12 +41,13 @@ const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
 const STALE_TURN_SECONDS: f64 = 30.0;
 const HISTORY_BYTES: usize = 4 << 20;
+const PORT: u16 = 8870;
 const BROWSER_IDLE: Duration = Duration::from_secs(900);
 const MCP_IDLE: Duration = Duration::from_secs(90);
 const DISCORD_APP: &str = "1576253755849048225";
 const BEFORE_ENTER: Duration = Duration::from_millis(350);
 const DEFAULT_WAIT_SECONDS: u64 = 120;
-const SYSTEM_PROMPT_LIMIT: usize = 24_000;
+const SYSTEM_PROMPT_LIMIT: usize = 200_000;
 const HISTORY_CAP_BYTES: u64 = 4 << 20;
 const ATTACH_HISTORY_BYTES: usize = 256 << 10;
 const FIRST_NAMES: [&str; 16] = ["Avery", "Caleb", "Elias", "Ivy", "Leo", "Maya", "Nora", "Owen", "Ruby", "Theo", "Vera", "Zoe", "Felix", "Lily", "Finn", "Aria"];
@@ -86,6 +89,22 @@ struct Workspace {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct StoredProvider {
+    id: String,
+    name: String,
+    base_url: String,
+    models: Vec<String>,
+    key: Vec<u8>,
+}
+
+impl StoredProvider {
+    fn shown(&self) -> Value {
+        json!({ "id": self.id, "name": self.name, "baseUrl": self.base_url, "models": self.models, "hasKey": !self.key.is_empty() })
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Machine {
     #[serde(default = "new_id")]
     id: String,
@@ -111,6 +130,8 @@ struct SessionRecord {
     system_prompt: Option<String>,
     #[serde(default)]
     account_id: Option<String>,
+    #[serde(default)]
+    provider_id: Option<String>,
     #[serde(default)]
     transcript: Option<PathBuf>,
 }
@@ -139,6 +160,10 @@ struct Stored {
     discord_presence: bool,
     #[serde(default)]
     machines: Vec<Machine>,
+    #[serde(default)]
+    allow_lan: bool,
+    #[serde(default)]
+    providers: Vec<StoredProvider>,
 }
 
 #[derive(Clone)]
@@ -216,8 +241,18 @@ impl App {
             let stored = self.stored.lock().unwrap();
             let workspace = stored.workspaces.iter().find(|workspace| workspace.id == record.workspace_id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "that workspace is gone"))?;
             let account = record.account_id.as_ref().map(|id| stored.accounts.iter().find(|account| account.id == *id && account.agent_id == record.agent_id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "no such account for this tool"))).transpose()?;
+            let provider = record
+                .provider_id
+                .as_ref()
+                .map(|id| {
+                    let provider = stored.providers.iter().find(|provider| provider.id == *id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "that provider is gone"))?;
+                    let key = unprotect(&provider.key).map_err(|_| failure(StatusCode::CONFLICT, "that provider's key cannot be read on this PC: enter it again"))?;
+                    Ok(Provider { base_url: provider.base_url.clone(), api_key: String::from_utf8_lossy(&key).into_owned(), model: record.model.clone().or_else(|| provider.models.first().cloned()), small_model: provider.models.last().cloned() })
+                })
+                .transpose()?;
             let agent = record.agent_id != "shell";
             LaunchInput {
+                provider,
                 agent_id: record.agent_id.clone(),
                 program: tool.program.clone(),
                 session_id: record.id.clone(),
@@ -312,6 +347,8 @@ impl App {
             "agentId": session.agent_id,
             "model": usage.as_ref().and_then(|usage| usage.model.clone()).or_else(|| session.model.clone()),
             "accountId": session.account_id,
+            "providerId": session.provider_id,
+            "providerName": stored.providers.iter().find(|provider| Some(&provider.id) == session.provider_id.as_ref()).map(|provider| &provider.name),
             "accountName": stored.accounts.iter().find(|account| Some(&account.id) == session.account_id.as_ref()).map(|account| &account.name),
             "workspaceId": session.workspace_id,
             "workspaceName": workspace.map(|workspace| &workspace.name),
@@ -377,7 +414,11 @@ async fn authorize(State(app): State<App>, mut request: Request, next: Next) -> 
     let query = request.uri().query().and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("token=")));
     let sent = header.or(query).unwrap_or("").to_owned();
     let sent = sent.as_str();
+    let remote = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|remote| remote.0.ip());
     let caller = if sent == &*app.admin_token {
+        if remote.is_some_and(|remote| !lan::private(remote)) {
+            return failure(StatusCode::FORBIDDEN, "the owner token is only accepted from this network").into_response();
+        }
         Some(Caller(None))
     } else {
         let stored = app.stored.lock().unwrap();
@@ -575,6 +616,52 @@ async fn create_account(State(app): State<App>, Json(input): Json<NewAccount>) -
     Ok(Json(json!(account)))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderInput {
+    id: Option<String>,
+    name: String,
+    base_url: String,
+    #[serde(default)]
+    models: Vec<String>,
+    api_key: Option<String>,
+}
+
+fn owner(caller: &Caller) -> Result<(), Failure> {
+    if caller.0.is_some() {
+        return Err(failure(StatusCode::FORBIDDEN, "only the owner manages providers"));
+    }
+    Ok(())
+}
+
+async fn providers(State(app): State<App>) -> Json<Value> {
+    Json(app.stored.lock().unwrap().providers.iter().map(StoredProvider::shown).collect())
+}
+
+async fn set_provider(State(app): State<App>, Extension(caller): Extension<Caller>, Json(input): Json<ProviderInput>) -> Reply {
+    owner(&caller)?;
+    let models: Vec<String> = input.models.iter().map(|model| model.trim().to_owned()).filter(|model| !model.is_empty()).collect();
+    if input.name.trim().is_empty() || !input.base_url.starts_with("http") || models.is_empty() {
+        return Err(failure(StatusCode::BAD_REQUEST, "a provider needs a name, an http address and at least one model"));
+    }
+    let key = input.api_key.filter(|key| !key.trim().is_empty()).map(|key| protect(key.trim().as_bytes()).map_err(broken)).transpose()?;
+    let mut stored = app.stored.lock().unwrap();
+    let id = input.id.unwrap_or_else(new_id);
+    let key = key.or_else(|| stored.providers.iter().find(|provider| provider.id == id).map(|provider| provider.key.clone())).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "enter the provider's API key"))?;
+    stored.providers.retain(|provider| provider.id != id);
+    stored.providers.push(StoredProvider { id, name: input.name.trim().into(), base_url: input.base_url.trim().trim_end_matches('/').into(), models, key });
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(stored.providers.iter().map(StoredProvider::shown).collect()))
+}
+
+async fn delete_provider(State(app): State<App>, Extension(caller): Extension<Caller>, Json(input): Json<Change>) -> Reply {
+    owner(&caller)?;
+    let mut stored = app.stored.lock().unwrap();
+    stored.providers.retain(|provider| provider.id != input.id);
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(stored.providers.iter().map(StoredProvider::shown).collect()))
+}
+
 async fn machines(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
     if caller.0.is_some() {
         return Err(failure(StatusCode::FORBIDDEN, "only the owner sees other machines"));
@@ -613,7 +700,12 @@ async fn settings(State(app): State<App>, Extension(caller): Extension<Caller>, 
     if let Some(on) = input["startWithWindows"].as_bool().filter(|_| caller.0.is_none()) {
         install::set_autostart(on).map_err(broken)?;
     }
-    Ok(Json(json!({ "discordPresence": stored.discord_presence, "startWithWindows": install::autostart(), "version": install::VERSION })))
+    if let Some(on) = input["allowLan"].as_bool().filter(|on| caller.0.is_none() && *on != stored.allow_lan) {
+        lan::set_firewall_rule(&env::current_exe().map_err(broken)?, PORT, on).map_err(|error| failure(StatusCode::CONFLICT, format!("the firewall rule was not changed: {error}")))?;
+        stored.allow_lan = on;
+        app.save(&stored).map_err(broken)?;
+    }
+    Ok(Json(json!({ "discordPresence": stored.discord_presence, "startWithWindows": install::autostart(), "allowLan": stored.allow_lan, "version": install::VERSION })))
 }
 
 async fn skills(State(app): State<App>) -> Json<Value> {
@@ -702,13 +794,14 @@ struct NewSession {
     system_prompt: Option<String>,
     system_prompt_file: Option<PathBuf>,
     account_id: Option<String>,
+    provider_id: Option<String>,
 }
 
 fn extra_prompt(text: Option<String>, file: Option<PathBuf>) -> Result<Option<String>, Failure> {
     let from_file = file.map(|file| fs::read_to_string(&file).map_err(|error| failure(StatusCode::BAD_REQUEST, format!("{}: {error}", file.display())))).transpose()?;
     let prompt = [text, from_file].into_iter().flatten().map(|part| part.trim().to_owned()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
     if prompt.len() > SYSTEM_PROMPT_LIMIT {
-        return Err(failure(StatusCode::BAD_REQUEST, format!("the system prompt is {} bytes; the command line takes {SYSTEM_PROMPT_LIMIT}", prompt.len())));
+        return Err(failure(StatusCode::BAD_REQUEST, format!("the system prompt is {} bytes; the limit is {SYSTEM_PROMPT_LIMIT}", prompt.len())));
     }
     Ok(Some(prompt).filter(|prompt| !prompt.is_empty()))
 }
@@ -727,7 +820,7 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
     let id = new_id();
     let record = SessionRecord {
         name: input.name.unwrap_or_else(|| human_name(&id)),
-        agent_id: input.agent_id,
+        agent_id: input.agent_id.clone(),
         workspace_id: workspace.id,
         working_folder: workspace.folder,
         token: new_id(),
@@ -735,7 +828,8 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
         ended_at: None,
         model,
         system_prompt,
-        account_id: input.account_id,
+        account_id: input.account_id.filter(|_| input.provider_id.is_none()),
+        provider_id: input.provider_id.filter(|_| input.agent_id == "claude"),
         transcript: None,
         id,
     };
@@ -984,6 +1078,8 @@ fn router(app: App) -> Router {
         .route("/v1/skills", get(skills).post(set_skills))
         .route("/v1/settings", post(settings))
         .route("/v1/machines", get(machines).post(set_machines))
+        .route("/v1/providers", get(providers).post(set_provider))
+        .route("/v1/providers/delete", post(delete_provider))
         .route("/v1/mcp", get(mcp).post(set_mcp))
         .route("/mcp/{name}", post(mcp_call).get(mcp_stream))
         .route("/v1/usage", get(usage))
@@ -1034,9 +1130,10 @@ fn main() {
     unsafe {
         SetConsoleCtrlHandler(std::ptr::null(), 0);
     }
-    let address = env::var("DOCKD_ADDR").unwrap_or_else(|_| "127.0.0.1:8870".into());
     let data_dir = env::var_os("DOCKD_DATA").map_or_else(|| data_home().join(APP_NAME), PathBuf::from);
     fs::create_dir_all(&data_dir).expect("the data folder");
+    let allow_lan = fs::read(data_dir.join("state.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|state| state["allowLan"] == true);
+    let address = env::var("DOCKD_ADDR").unwrap_or_else(|_| lan::listen_address(PORT, allow_lan).to_string());
     let token = owner_token(&data_dir).expect("the owner token");
     let headless = cfg!(not(windows)) || args.iter().any(|arg| arg == "--headless");
     match std::net::TcpListener::bind(&address) {
@@ -1054,7 +1151,7 @@ fn main() {
         Err(_) => {}
     }
     #[cfg(windows)]
-    shell::window(&format!("http://{address}/?token={token}"), &data_dir);
+    shell::window(&format!("http://{}/?token={token}", address.replace("0.0.0.0", "127.0.0.1")), &data_dir);
 }
 
 #[cfg(windows)]
@@ -1091,7 +1188,7 @@ async fn serve(listener: std::net::TcpListener, token: &str, address: &str, data
         }
     });
     tokio::spawn(delivery::run(app.clone()));
-    axum::serve(listener, router(app)).await.expect("server");
+    axum::serve(listener, router(app).into_make_service_with_connect_info::<std::net::SocketAddr>()).await.expect("server");
 }
 
 #[cfg(test)]
@@ -1193,6 +1290,13 @@ mod tests {
         assert_eq!(call(&app, "POST", "/v1/sessions/resume", "owner", json!({ "sessionId": "nope" })).await.0, StatusCode::NOT_FOUND);
         assert_eq!(call(&app, "POST", "/v1/accounts/delete", "owner", json!({ "id": "nope" })).await.0, StatusCode::NOT_FOUND);
         assert_eq!(call(&app, "OPTIONS", "/v1/state", "", Value::Null).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(call(&app, "POST", "/v1/providers", "owner", json!({ "name": "Deep", "baseUrl": "https://example.invalid/anthropic", "models": ["big"] })).await.0, StatusCode::BAD_REQUEST);
+        let (status, listed) = call(&app, "POST", "/v1/providers", "owner", json!({ "name": "Deep", "baseUrl": "https://example.invalid/anthropic/", "models": ["big", " small "], "apiKey": "sk-secret" })).await;
+        assert_eq!((status, listed[0]["hasKey"].as_bool(), listed[0]["baseUrl"].as_str()), (StatusCode::OK, Some(true), Some("https://example.invalid/anthropic")), "{listed}");
+        assert!(!listed.to_string().contains("sk-secret") && !fs::read_to_string(data.path().join("state.json")).unwrap().contains("sk-secret"));
+        let (_, kept) = call(&app, "POST", "/v1/providers", "owner", json!({ "id": listed[0]["id"], "name": "Deeper", "baseUrl": "https://example.invalid/anthropic", "models": ["big"] })).await;
+        assert_eq!((kept[0]["name"].as_str(), kept[0]["hasKey"].as_bool(), kept.as_array().unwrap().len()), (Some("Deeper"), Some(true), 1));
+        assert_eq!(call(&app, "POST", "/v1/providers/delete", "owner", json!({ "id": listed[0]["id"] })).await.1, json!([]));
         let (status, saved) = call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "MiniPC", "url": "http://192.168.1.4:8870", "token": "secret" }])).await;
         assert_eq!((status, saved[0]["name"].as_str()), (StatusCode::OK, Some("MiniPC")), "{saved}");
         assert_eq!(call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "", "url": "x", "token": "" }])).await.0, StatusCode::BAD_REQUEST);

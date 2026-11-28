@@ -13,6 +13,8 @@ use std::{
 };
 
 pub mod presence;
+#[cfg(windows)]
+pub mod secret;
 pub mod tokens;
 
 const STATUS_OUTPUT_CAP: u64 = 64000;
@@ -22,6 +24,7 @@ const CODEX_TAIL: i64 = 1 << 20;
 const APP_NAME: &str = "Agent Harbor";
 pub const USAGE_HOOK_ARG: &str = "usage-hook";
 pub const TURN_HOOK_ARG: &str = "turn-hook";
+const PROFILE_ENV: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 const HIDDEN_ENV: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SSE_PORT"];
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -68,6 +71,13 @@ pub struct Tool {
     pub version: Option<String>,
 }
 
+pub struct Provider {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: Option<String>,
+    pub small_model: Option<String>,
+}
+
 pub struct LaunchInput {
     pub agent_id: String,
     pub program: PathBuf,
@@ -83,6 +93,7 @@ pub struct LaunchInput {
     pub profile_dir: Option<PathBuf>,
     pub model: Option<String>,
     pub system_prompt: Option<String>,
+    pub provider: Option<Provider>,
     pub data_dir: PathBuf,
     pub api_url: String,
     pub api_token: String,
@@ -161,8 +172,10 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
     if input.system_prompt.is_some() && input.agent_id == "shell" {
         return Err(io::Error::new(ErrorKind::Unsupported, "a plain terminal takes no system prompt"));
     }
+    if input.provider.is_some() && input.agent_id != "claude" {
+        return Err(io::Error::new(ErrorKind::Unsupported, "only claude runs on another provider"));
+    }
     let model = input.model.iter().flat_map(|model| ["--model".to_string(), model.clone()]);
-    let instructions = [Some(intro(input, &readme)), input.system_prompt.clone()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     let args: Vec<String> = match input.agent_id.as_str() {
         "shell" => Vec::new(),
         "claude" => {
@@ -171,10 +184,16 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
                 "--add-dir".into(),
                 briefing_arg,
                 "--append-system-prompt".into(),
-                instructions,
+                intro(input, &readme),
                 "--settings".into(),
                 claude_settings()?,
             ];
+            if let Some(prompt) = &input.system_prompt {
+                let file = briefing_dir.join("system-prompt.md");
+                fs::create_dir_all(&briefing_dir)?;
+                fs::write(&file, prompt)?;
+                args.extend(["--system-prompt-file".into(), file.display().to_string()]);
+            }
             args.extend(model);
             if !input.mcp_servers.is_empty() {
                 let mcp_dir = input.data_dir.join("mcp");
@@ -191,6 +210,7 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         }
         "codex" => {
             let thread = |id: &String| if id.starts_with("rollout-") { id[id.len().saturating_sub(36)..].to_owned() } else { id.clone() };
+            let instructions = [Some(intro(input, &readme)), input.system_prompt.clone()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
             let mut config = vec![("developer_instructions".to_string(), json!(instructions)), ("shell_environment_policy.inherit".to_string(), json!("all")), ("shell_environment_policy.ignore_default_excludes".to_string(), json!(true))];
             config.extend(turn_hooks(true)?.as_object().into_iter().flatten().map(|(event, hooks)| (format!("hooks.{event}"), hooks.clone())));
             for (name, server) in &input.mcp_servers {
@@ -241,8 +261,20 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         "codex" => Some("CODEX_HOME"),
         _ => None,
     };
-    if let (Some(name), Some(dir)) = (profile_var, &input.profile_dir) {
+    let provider_dir = input.provider.as_ref().map(|provider| {
+        let host = provider.base_url.split("//").last().unwrap_or("").split('/').next().unwrap_or("");
+        input.data_dir.join("providers").join(host.chars().map(|letter| if letter.is_ascii_alphanumeric() || letter == '.' { letter } else { '-' }).collect::<String>())
+    });
+    if let (Some(name), Some(dir)) = (profile_var, provider_dir.as_ref().or(input.profile_dir.as_ref())) {
+        fs::create_dir_all(dir)?;
         env.push((name.into(), dir.display().to_string()));
+    }
+    if let Some(provider) = &input.provider {
+        let small = provider.small_model.as_ref().or(provider.model.as_ref());
+        let models = [("ANTHROPIC_MODEL", &provider.model), ("ANTHROPIC_DEFAULT_OPUS_MODEL", &provider.model), ("ANTHROPIC_DEFAULT_SONNET_MODEL", &provider.model)].map(|(name, model)| (name, model.as_ref()));
+        let chosen = models.into_iter().chain([("ANTHROPIC_DEFAULT_HAIKU_MODEL", small), ("CLAUDE_CODE_SUBAGENT_MODEL", small)]).filter_map(|(name, model)| Some((name.to_string(), model?.clone())));
+        env.extend([("ANTHROPIC_BASE_URL".into(), provider.base_url.clone()), ("ANTHROPIC_AUTH_TOKEN".into(), provider.api_key.clone()), ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), "1".into())]);
+        env.extend(chosen);
     }
     let user_status = input.profile_dir.as_deref().filter(|_| input.agent_id == "claude").and_then(user_status_command);
     if let (Some(command), Some(shell)) = (user_status, status_shell()) {
@@ -251,7 +283,7 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
     let env_remove = HIDDEN_ENV
         .iter()
         .map(|name| name.to_string())
-        .chain(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).filter(|name| name.starts_with("HARBOR_") && !env.iter().any(|(key, _)| key == name)))
+        .chain(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).filter(|name| (name.starts_with("HARBOR_") || PROFILE_ENV.contains(&name.as_str()) || input.provider.is_some() && name.starts_with("ANTHROPIC_")) && !env.iter().any(|(key, _)| key == name)))
         .collect();
     Ok(SpawnSpec {
         program: input.program.clone(),
@@ -587,6 +619,7 @@ mod tests {
             profile_dir: None,
             model: None,
             system_prompt: None,
+            provider: None,
             data_dir: data_dir.to_path_buf(),
             api_url: "http://127.0.0.1:9".into(),
             api_token: "secret-token-xyz".into(),
@@ -617,8 +650,11 @@ mod tests {
         chosen.model = Some("sonnet".into());
         chosen.system_prompt = Some("Answer in Czech.".into());
         let spec = prepare_launch(&chosen).unwrap();
-        assert!(spec.args[4].contains("Test Agent") && spec.args[4].ends_with("\n\nAnswer in Czech."));
-        assert_eq!(spec.args.iter().filter(|arg| *arg == "--append-system-prompt").count(), 1);
+        let prompt_file = dir.path().join("briefings").join("1234-abcd").join("system-prompt.md");
+        assert!(spec.args[4].contains("Test Agent") && !spec.args[4].contains("Czech"));
+        assert_eq!(spec.args[7..9], ["--system-prompt-file".to_string(), prompt_file.display().to_string()]);
+        assert_eq!(fs::read_to_string(&prompt_file).unwrap(), "Answer in Czech.");
+        assert!(!spec.args.iter().any(|arg| arg == "--system-prompt"));
         let at = spec.args.iter().position(|arg| arg == "--model").unwrap();
         assert_eq!(spec.args[at + 1], "sonnet");
 
@@ -929,5 +965,47 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         terminal.kill();
+    }
+
+    #[test]
+    fn a_provider_launch_points_claude_at_it_without_leaking_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("ANTHROPIC_API_KEY", "inherited-key");
+        std::env::set_var("CLAUDE_CONFIG_DIR", "C:/someone/elses/profile");
+        std::env::set_var("CODEX_HOME", "C:/someone/elses/codex");
+        let mut launch = input("claude", dir.path(), PathBuf::from("claude"));
+        let plain = prepare_launch(&launch).unwrap();
+        assert!(!plain.env.iter().any(|(key, _)| key == "CLAUDE_CONFIG_DIR" || key.starts_with("ANTHROPIC_")));
+        assert!(["CLAUDE_CONFIG_DIR", "CODEX_HOME"].iter().all(|name| plain.env_remove.iter().any(|removed| removed == name)));
+        assert!(!plain.env_remove.iter().any(|removed| removed == "ANTHROPIC_API_KEY"));
+
+        launch.profile_dir = Some(dir.path().join("account"));
+        launch.provider = Some(Provider { base_url: "https://api.deepseek.com/anthropic".into(), api_key: "sk-secret-key".into(), model: Some("big".into()), small_model: None });
+        let spec = prepare_launch(&launch).unwrap();
+        let value = |name: &str| spec.env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+        let home = dir.path().join("providers").join("api.deepseek.com");
+        assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(home.display().to_string().as_str()));
+        assert!(home.is_dir() && fs::read_dir(&home).unwrap().count() == 0);
+        assert_eq!((value("ANTHROPIC_BASE_URL"), value("ANTHROPIC_AUTH_TOKEN")), (Some("https://api.deepseek.com/anthropic"), Some("sk-secret-key")));
+        for name in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"] {
+            assert_eq!(value(name), Some("big"), "{name}");
+        }
+        assert_eq!(value("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"), Some("1"));
+        assert!(spec.env_remove.iter().any(|removed| removed == "ANTHROPIC_API_KEY") && !spec.env_remove.iter().any(|removed| removed == "ANTHROPIC_AUTH_TOKEN"));
+        assert!(!spec.args.iter().any(|arg| arg.contains("sk-secret-key")));
+        let mut written = Vec::new();
+        files_under(dir.path(), &mut written).unwrap();
+        assert!(!written.is_empty() && written.iter().all(|file| !fs::read_to_string(file).unwrap_or_default().contains("sk-secret-key")));
+
+        launch.provider = Some(Provider { base_url: "http://127.0.0.1:8872".into(), api_key: "k".into(), model: None, small_model: Some("small".into()) });
+        let spec = prepare_launch(&launch).unwrap();
+        let names: Vec<&str> = spec.env.iter().map(|(key, _)| key.as_str()).filter(|key| key.contains("MODEL")).collect();
+        assert_eq!(names, ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"]);
+        assert!(spec.env.iter().any(|(key, value)| key == "CLAUDE_CONFIG_DIR" && value.ends_with("127.0.0.1-8872")));
+        launch.agent_id = "codex".into();
+        assert_eq!(prepare_launch(&launch).err().map(|error| error.kind()), Some(ErrorKind::Unsupported));
+        for name in ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+            std::env::remove_var(name);
+        }
     }
 }

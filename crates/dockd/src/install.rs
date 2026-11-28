@@ -16,6 +16,13 @@ const TEXT: u32 = 1;
 const NUMBER: u32 = 4;
 const READ_TEXT: u32 = 2;
 const NO_WINDOW: u32 = 0x0800_0000;
+const INFORMATION: u32 = 0x40;
+const FAILURE: u32 = 0x10;
+
+#[link(name = "user32")]
+extern "system" {
+    fn MessageBoxW(owner: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+}
 
 #[link(name = "advapi32")]
 extern "system" {
@@ -126,8 +133,6 @@ pub fn uninstall(places: &Places, purge: Option<&Path>) -> io::Result<()> {
         let _ = fs::remove_dir_all(data);
     }
     if env::current_exe()?.starts_with(&places.program_dir) {
-        let later = format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", places.program_dir.display());
-        Command::new("cmd").raw_arg(later).current_dir(env::temp_dir()).creation_flags(NO_WINDOW).spawn()?;
         return Ok(());
     }
     match fs::remove_dir_all(&places.program_dir) {
@@ -158,11 +163,23 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
 
 pub fn run(argument: &str, purge: Option<&Path>) -> io::Result<()> {
     let places = Places::real();
-    if argument == "--uninstall" {
-        return uninstall(&places, purge);
+    let removing = argument == "--uninstall";
+    let (done, said) = if removing {
+        (uninstall(&places, purge), if purge.is_some() { "MoonwakeDock and its data were removed." } else { "MoonwakeDock was removed. Your sessions and settings were kept." })
+    } else {
+        let started = env::current_exe().and_then(|source| install(&places, &source)).and_then(|exe| Command::new(exe).current_dir(&places.program_dir).spawn().map(drop));
+        (started, "MoonwakeDock is installed. You can start it from the Start menu.")
+    };
+    let (text, kind) = match &done {
+        Ok(()) => (said.to_owned(), INFORMATION),
+        Err(problem) => (format!("{} did not finish: {problem}", if removing { "Removing MoonwakeDock" } else { "Installing MoonwakeDock" }), FAILURE),
+    };
+    unsafe { MessageBoxW(0, wide(&text).as_ptr(), wide(NAME).as_ptr(), kind) };
+    if removing && done.is_ok() && env::current_exe()?.starts_with(&places.program_dir) {
+        let later = format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", places.program_dir.display());
+        Command::new("cmd").raw_arg(later).current_dir(env::temp_dir()).creation_flags(NO_WINDOW).spawn()?;
     }
-    let exe = install(&places, &env::current_exe()?)?;
-    Command::new(exe).current_dir(&places.program_dir).spawn().map(drop)
+    done
 }
 
 #[cfg(test)]
