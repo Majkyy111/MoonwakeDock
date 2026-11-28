@@ -17,7 +17,7 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use dock_agents::{detect_tools, prepare_launch, read_turn, read_usage, harbor_import, presence::Presence, tokens::{short, TokenCount, Totals}, turn_hook, usage_hook, LaunchInput, Tool, Usage, TURN_HOOK_ARG, USAGE_HOOK_ARG};
+use dock_agents::{detect_tools, prepare_launch, read_turn, read_usage, presence::Presence, tokens::{short, TokenCount, Totals}, turn_hook, usage_hook, LaunchInput, Tool, Usage, TURN_HOOK_ARG, USAGE_HOOK_ARG};
 use dock_term::{keys_to_bytes, needs_user, read_history_tail, Terminal};
 
 mod delivery;
@@ -573,36 +573,6 @@ async fn create_account(State(app): State<App>, Json(input): Json<NewAccount>) -
     Ok(Json(json!(account)))
 }
 
-fn harbor_dir() -> PathBuf {
-    env::var_os("DOCKD_HARBOR").map_or_else(|| PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join("agent-harbor"), PathBuf::from)
-}
-
-async fn import_harbor(State(app): State<App>, Extension(caller): Extension<Caller>, Json(input): Json<Value>) -> Reply {
-    if caller.0.is_some() {
-        return Err(failure(StatusCode::FORBIDDEN, "only the owner imports"));
-    }
-    let found = harbor_import(&harbor_dir()).map_err(|error| failure(StatusCode::NOT_FOUND, format!("Agent Harbor's data was not found: {error}")))?;
-    let mut stored = app.stored.lock().unwrap();
-    let accounts: Vec<_> = found.accounts.into_iter().filter(|(_, _, dir)| stored.accounts.iter().all(|account| &account.profile_dir != dir)).collect();
-    let skills: Vec<_> = found.skill_dirs.into_iter().filter(|dir| !stored.skill_dirs.contains(dir)).collect();
-    let servers: Vec<_> = found.mcp_servers.into_iter().filter(|(name, _)| !stored.mcp_servers.contains_key(name)).collect();
-    let report = json!({
-        "accounts": accounts.iter().map(|(name, _, _)| name).collect::<Vec<_>>(),
-        "skills": skills.len(),
-        "mcpServers": servers.iter().map(|(name, _)| name).collect::<Vec<_>>(),
-        "skipped": found.skipped.iter().map(|(what, why)| json!({ "what": what, "why": why })).collect::<Vec<_>>(),
-        "applied": input["apply"] == true,
-    });
-    if input["apply"] == true {
-        stored.accounts.extend(accounts.into_iter().map(|(name, agent_id, profile_dir)| Account { id: new_id(), name, agent_id, profile_dir }));
-        stored.skill_dirs.extend(skills);
-        stored.mcp_servers.extend(servers);
-        app.save(&stored).map_err(broken)?;
-        app.hub.set_servers(stored.mcp_servers.clone());
-    }
-    Ok(Json(report))
-}
-
 async fn machines(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
     if caller.0.is_some() {
         return Err(failure(StatusCode::FORBIDDEN, "only the owner sees other machines"));
@@ -1009,7 +979,6 @@ fn router(app: App) -> Router {
         .route("/v1/skills", get(skills).post(set_skills))
         .route("/v1/settings", post(settings))
         .route("/v1/machines", get(machines).post(set_machines))
-        .route("/v1/import/harbor", post(import_harbor))
         .route("/v1/mcp", get(mcp).post(set_mcp))
         .route("/mcp/{name}", post(mcp_call).get(mcp_stream))
         .route("/v1/usage", get(usage))
