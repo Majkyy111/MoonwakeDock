@@ -8,6 +8,7 @@ fn servers(extra_arg: Option<&str>) -> Map<String, Value> {
     let mut servers = Map::new();
     servers.insert("test".into(), json!({ "type": "stdio", "command": env!("CARGO_BIN_EXE_mcp-test-server"), "args": extra_arg.into_iter().collect::<Vec<_>>() }));
     servers.insert("remote".into(), json!({ "type": "http", "url": "https://example.invalid/mcp" }));
+    servers.insert("own".into(), json!({ "command": env!("CARGO_BIN_EXE_mcp-test-server"), "perSession": true }));
     servers
 }
 
@@ -42,7 +43,7 @@ async fn stopped(hub: &Hub) {
 async fn lists_come_from_the_cache_without_a_process() {
     let cache = tempfile::tempdir().unwrap();
     let first = hub(cache.path());
-    assert_eq!(test_status(&first), ServerStatus { name: "test".into(), kind: "stdio", running: false, last_used_ms: None, tools: None, starts: 0 });
+    assert_eq!(test_status(&first), ServerStatus { name: "test".into(), kind: "stdio", running: false, processes: 0, last_used_ms: None, tools: None, starts: 0 });
     let listed = first.handle("test", json!({ "jsonrpc": "2.0", "id": "a", "method": "tools/list" })).await.unwrap();
     assert_eq!(listed["id"], "a");
     assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 2);
@@ -57,7 +58,7 @@ async fn lists_come_from_the_cache_without_a_process() {
     let listed = second.handle("test", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await.unwrap();
     assert_eq!(listed["result"]["tools"][1]["name"], "echo");
     assert_eq!(second.handle("test", json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })).await.unwrap()["result"], json!({}));
-    assert_eq!(test_status(&second), ServerStatus { name: "test".into(), kind: "stdio", running: false, last_used_ms: None, tools: Some(2), starts: 0 });
+    assert_eq!(test_status(&second), ServerStatus { name: "test".into(), kind: "stdio", running: false, processes: 0, last_used_ms: None, tools: Some(2), starts: 0 });
 
     second.set_servers(servers(Some("changed")));
     assert_eq!(test_status(&second).tools, None);
@@ -104,7 +105,7 @@ async fn errors_are_json_rpc_errors() {
     assert_eq!(unknown["error"]["code"], -32000);
     let remote = hub.handle("remote", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await.unwrap();
     assert!(remote["error"]["message"].as_str().unwrap().contains("directly"));
-    assert_eq!(hub.status()[0].kind, "http");
+    assert_eq!(hub.status()[1].kind, "http");
     let refused = hub.handle("test", json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": { "name": "x" } })).await.unwrap();
     assert_eq!(refused["error"]["code"], -32601);
 
@@ -113,4 +114,62 @@ async fn errors_are_json_rpc_errors() {
     hub.set_servers(broken);
     let failed = hub.handle("test", json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "pid" } })).await.unwrap();
     assert!(failed["error"]["message"].as_str().unwrap().contains("could not be started"));
+}
+
+async fn call_for(hub: &Hub, server: &str, session: &str, params: Value) -> Value {
+    hub.handle_for(server, session, json!({ "jsonrpc": "2.0", "id": "c1", "method": "tools/call", "params": params })).await.unwrap()
+}
+
+fn text(reply: &Value) -> String {
+    reply["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{reply}")).to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn per_session_servers_run_one_process_per_session() {
+    let cache = tempfile::tempdir().unwrap();
+    let hub = hub(cache.path());
+    let pid = |session: &'static str| async { text(&call_for(&hub, "own", session, json!({ "name": "pid" })).await) };
+    let (a, b) = (pid("a").await, pid("b").await);
+    assert_ne!(a, b);
+    assert_eq!((pid("a").await, pid("b").await), (a.clone(), b.clone()));
+    let own = || hub.status().into_iter().find(|status| status.name == "own").unwrap();
+    assert_eq!((own().processes, own().starts, own().tools), (2, 2, Some(2)));
+    let shared = (text(&call_for(&hub, "test", "a", json!({ "name": "pid" })).await), text(&call_for(&hub, "test", "b", json!({ "name": "pid" })).await));
+    assert_eq!(shared.0, shared.1);
+
+    hub.end_session("a");
+    assert_eq!(own().processes, 1);
+    assert_eq!(pid("b").await, b);
+    assert_ne!(pid("a").await, a);
+    assert_eq!(own().starts, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_changes_and_cancel_pass_through() {
+    let cache = tempfile::tempdir().unwrap();
+    let hub = hub(cache.path());
+    assert!(hub.subscribe("nope", "a").is_none());
+    let (mut a, mut b) = (hub.subscribe("test", "a").unwrap(), hub.subscribe("test", "b").unwrap());
+    let done = call_for(&hub, "test", "a", json!({ "name": "echo", "arguments": { "text": "x" }, "_meta": { "progressToken": "tok" } })).await;
+    assert_eq!(text(&done), "x");
+    assert_eq!(a.recv().await.unwrap()["params"], json!({ "progressToken": "tok", "progress": 1 }));
+    assert!(b.try_recv().is_err());
+
+    assert_eq!(test_status(&hub).tools, Some(2));
+    call_for(&hub, "test", "b", json!({ "name": "change" })).await;
+    assert_eq!(a.recv().await.unwrap()["method"], "notifications/tools/list_changed");
+    assert_eq!(b.recv().await.unwrap()["method"], "notifications/tools/list_changed");
+    assert_eq!(test_status(&hub).tools, None);
+
+    let (waited, ()) = tokio::join!(call_for(&hub, "test", "a", json!({ "name": "wait" })), async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(hub.handle_for("test", "b", json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": "c1" } })).await.is_none());
+        assert!(tokio::time::timeout(Duration::from_millis(150), a.recv()).await.is_err());
+        assert!(hub.handle_for("test", "a", json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": "c1", "reason": "user" } })).await.is_none());
+    });
+    assert_eq!((&waited["id"], &waited["error"]["code"]), (&json!("c1"), &json!(-32000)));
+    let told = a.recv().await.unwrap();
+    let seen = told["params"]["data"].as_str().unwrap().strip_prefix("cancelled:").unwrap().parse::<u64>();
+    assert!(seen.is_ok(), "{told}");
+    stopped(&hub).await;
 }

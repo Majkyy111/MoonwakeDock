@@ -7,121 +7,156 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/assets/xterm.css">
 <style>
-  :root { --bg: #0e0f12; --panel: #14161a; --raised: #1b1e24; --line: #272b33; --text: #dfe2e8; --dim: #838a98; --accent: #6f9df5; --ok: #8fbf62; --busy: #d9a657; --needs: #e8697d; --mono: "Cascadia Mono", Consolas, monospace; }
+  :root {
+    --text: #f5f5f7; --text-2: rgba(245,245,247,.72); --text-3: rgba(245,245,247,.5); --line: rgba(255,255,255,.09);
+    --accent: #9fb7ff; --ok: #8fd3a8; --busy: #f3c677; --needs: #ec8fb1; --ink: #0b0b0e;
+    --glass: linear-gradient(135deg, rgba(255,255,255,.13), rgba(255,255,255,.035) 42%, rgba(255,255,255,.075)), rgba(14,14,18,.46);
+    --glass-edge: inset 0 0 0 1px rgba(255,255,255,.1), inset 0 1.5px 0 rgba(255,255,255,.3), inset 0 -1px 0 rgba(255,255,255,.06), 0 24px 48px -28px rgba(0,0,0,.8);
+    --glass-blur: blur(26px) saturate(1.7);
+    --fill: rgba(255,255,255,.07); --fill-2: rgba(255,255,255,.13);
+    --ease: cubic-bezier(.32,.72,0,1); --fast: .17s var(--ease);
+    --panel: 16px; --control: 10px; --gap: 10px;
+    --mono: "Cascadia Mono", Consolas, monospace;
+    color-scheme: dark;
+  }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); color: var(--text); font: 13px/1.35 "Segoe UI", system-ui, sans-serif; user-select: none; }
-  body { display: grid; grid-template: "side main" 1fr "status status" 24px / 250px 1fr; }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #000; color: var(--text); font: 13px/1.4 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; user-select: none; }
+  body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: #000; }
+  html[data-backdrop=gradient] body::before { background:
+    radial-gradient(circle at 80% 9%, #f4f4f6 0 1.2vmax, rgba(244,244,246,.28) 2.4vmax, transparent 15vmax),
+    radial-gradient(55vmax 38vmax at 4% 62%, rgba(92,120,220,.36), transparent 70%),
+    radial-gradient(40vmax 30vmax at 94% 80%, rgba(236,143,177,.2), transparent 70%),
+    linear-gradient(180deg, #09090b 0%, #1a1b21 37%, #4e515c 51.6%, #121317 52.4%, #09090b 100%); }
+  html[data-backdrop=image] body::before { background: linear-gradient(rgba(0,0,0,.45), rgba(0,0,0,.45)), var(--backdrop-image) center / cover; }
+  body { display: grid; grid-template: "side main" 1fr "status status" auto / 256px 1fr; gap: var(--gap); padding: var(--gap); }
+  .glass { background: var(--glass); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge); border-radius: var(--panel); }
   button, select, input, textarea { font: inherit; color: var(--text); }
-  button { background: var(--raised); border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; cursor: pointer; }
-  button:hover, button:focus-visible { border-color: var(--accent); outline: none; }
-  select, input:not([type=file]), textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 3px; padding: 4px 6px; }
-  select:focus, input:focus, textarea:focus { border-color: var(--accent); outline: none; }
+  button { background: var(--fill); border: 0; border-radius: 999px; padding: 4px 12px; cursor: pointer; box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px var(--line); transition: background var(--fast), color var(--fast), transform var(--fast), box-shadow var(--fast); }
+  button:hover { background: var(--fill-2); }
+  button:active { transform: scale(.97); }
+  button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, .row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  select, input:not([type=file]), textarea { background: rgba(0,0,0,.32); border: 0; border-radius: var(--control); padding: 6px 9px; box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow var(--fast), background var(--fast); }
+  select:hover, input:not([type=file]):hover, textarea:hover { background: rgba(0,0,0,.42); }
+  select:focus, input:focus, textarea:focus { box-shadow: inset 0 0 0 1px var(--accent); outline: none; }
+  option { background: #17181d; }
+  .primary { background: #f5f5f7; color: #111114; font-weight: 650; box-shadow: inset 0 1px 0 #fff; }
+  .primary:hover { background: #fff; }
   [hidden] { display: none !important; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
-  .dot.working { background: var(--busy); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: none; transition: background var(--fast), box-shadow var(--fast); }
+  .dot.working { background: var(--busy); box-shadow: 0 0 8px rgba(243,198,119,.55); }
   .dot.waiting { background: var(--ok); }
-  .dot.needs { background: var(--needs); }
-  .x { background: none; border: 0; color: var(--dim); padding: 0 4px; font-size: 14px; line-height: 1; }
-  .x:hover { color: var(--needs); }
+  .dot.needs { background: var(--needs); box-shadow: 0 0 8px rgba(236,143,177,.6); }
+  .model { flex: none; font: 600 11.5px var(--mono); color: color-mix(in srgb, var(--accent) 45%, #fff); background: color-mix(in srgb, var(--accent) 17%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 7px; padding: 1px 7px; white-space: nowrap; }
+  .x { background: none; box-shadow: none; color: var(--text-3); padding: 0; width: 20px; height: 20px; border-radius: 50%; font-size: 14px; line-height: 20px; text-align: center; flex: none; }
+  .x:hover { background: var(--fill-2); color: var(--needs); }
 
-  #side { grid-area: side; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
-  #brand { padding: 8px 12px; font-weight: 600; letter-spacing: .02em; border-bottom: 1px solid var(--line); }
-  #tree { flex: 1; overflow-y: auto; padding: 4px 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-  .space { display: flex; align-items: center; gap: 6px; padding: 6px 8px 3px 12px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  #side { grid-area: side; display: flex; flex-direction: column; min-height: 0; }
+  #brand { padding: 14px 16px 10px; font-size: 16px; font-weight: 700; letter-spacing: -.02em; }
+  #brand small { display: block; color: var(--text-3); font-size: 11.5px; font-weight: 400; letter-spacing: 0; }
+  #tree { flex: 1; overflow-y: auto; padding: 0 8px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  .space { display: flex; align-items: center; gap: 6px; padding: 12px 4px 4px 8px; color: var(--text-3); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; }
   .space span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 18px; cursor: pointer; border-left: 2px solid transparent; }
-  .row:hover { background: var(--raised); }
-  .row.open { border-left-color: var(--accent); }
-  .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row small { color: var(--dim); font: 11px var(--mono); }
-  .row .x { visibility: hidden; }
-  .row:hover .x { visibility: visible; }
-  .none { padding: 3px 18px; color: var(--dim); font-size: 12px; }
-  #addSpace { margin: 8px; }
+  .space .x:hover { color: var(--text); }
+  .row { display: flex; align-items: center; gap: 9px; padding: 7px 6px 7px 10px; border-radius: var(--control); cursor: pointer; transition: background var(--fast), box-shadow var(--fast); }
+  .row:hover { background: var(--fill); }
+  .row.open { background: var(--fill-2); box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
+  .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+  .row .model { font-size: 10.5px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+  .row .x { opacity: 0; transition: opacity var(--fast), background var(--fast), color var(--fast); }
+  .row:hover .x { opacity: 1; }
+  .none { padding: 5px 10px; color: var(--text-3); font-size: 12px; }
+  #addSpace { margin: 10px; padding: 7px; }
 
-  main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-  #tabs { display: flex; align-items: stretch; background: var(--panel); border-bottom: 1px solid var(--line); min-height: 30px; }
-  #tabList { display: flex; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-  .tab { display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: none; color: var(--dim); white-space: nowrap; }
-  .tab.shown { background: var(--bg); color: var(--text); box-shadow: inset 0 2px 0 var(--line); }
-  .tab.focus { box-shadow: inset 0 2px 0 var(--accent); }
-  .tab small { font: 11px var(--mono); color: var(--dim); }
-  #split { border: 0; border-left: 1px solid var(--line); border-radius: 0; color: var(--dim); }
-  #split.on { color: var(--accent); }
-  #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; }
+  main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--gap); }
+  #tabs { display: flex; align-items: center; gap: 6px; padding: 5px; min-height: 40px; border-radius: 14px; }
+  #tabList { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .tab { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 5px 0 11px; border-radius: var(--control); background: none; box-shadow: none; color: var(--text-2); white-space: nowrap; }
+  .tab:hover { background: var(--fill); }
+  .tab.shown { background: var(--fill-2); color: var(--text); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
+  .tab.focus { box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+  .tab .model { font-size: 10.5px; }
+  #split { height: 30px; color: var(--text-2); }
+  #split.on { color: #111114; background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); font-weight: 650; }
+  #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: var(--gap); }
   #panes.two { grid-template-columns: 1fr 1fr; }
-  .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-top: 2px solid transparent; }
-  .pane + .pane { border-left: 1px solid var(--line); }
-  #panes.two .pane.focus { border-top-color: var(--accent); }
-  .bar { display: flex; align-items: center; gap: 10px; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; min-height: 29px; }
-  .bar b { font-weight: 600; flex: none; }
-  .bar .model { flex: none; font: 600 12px var(--mono); color: var(--accent); border: 1px solid #34435f; border-radius: 3px; padding: 0 6px; }
-  .bar .fact { color: var(--dim); flex: none; }
-  .bar .folder { color: var(--dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; font: 12px var(--mono); }
-  .bar .state { flex: none; font-weight: 600; }
-  .bar .state.working { color: var(--busy); }
-  .bar .state.waiting { color: var(--ok); }
-  .bar .state.needs { color: var(--needs); }
-  .bar .hint { flex: none; color: var(--accent); }
-  .host { flex: 1; min-height: 0; padding: 6px 0 0 8px; position: relative; }
+  .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--panel); background: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 24px 48px -28px rgba(0,0,0,.8); transition: box-shadow var(--fast); }
+  #panes.two .pane.focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), 0 24px 48px -28px rgba(0,0,0,.8); }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; min-height: 36px; white-space: nowrap; background: linear-gradient(rgba(255,255,255,.085), rgba(255,255,255,.035)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 -1px 0 var(--line); }
+  .bar b { font-weight: 650; flex: none; letter-spacing: -.01em; }
+  .bar .model { font-size: 12.5px; padding: 2px 9px; }
+  .bar .fact { color: var(--text-2); flex: none; }
+  .bar .folder { color: var(--text-3); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; font: 12px var(--mono); }
+  .bar .state { flex: none; font-weight: 600; font-size: 12px; padding: 2px 9px; border-radius: 8px; transition: background var(--fast), color var(--fast); }
+  .bar .state.working { background: rgba(243,198,119,.16); color: var(--busy); }
+  .bar .state.waiting { background: rgba(143,211,168,.16); color: var(--ok); }
+  .bar .state.needs { background: rgba(236,143,177,.2); color: var(--needs); }
+  .bar .hint { flex: none; color: var(--accent); font-size: 12px; }
+  .hot { color: var(--busy) !important; }
+  .full { color: var(--needs) !important; }
+  .host { flex: 1; min-height: 0; padding: 8px 0 4px 10px; position: relative; }
   .host .term { height: 100%; }
-  .blank { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); }
-  .xterm-viewport { scrollbar-color: #2c313d transparent; scrollbar-width: thin; }
+  .blank { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; text-align: center; color: var(--text-3); animation: rise .25s var(--ease); }
+  .blank b { color: var(--text); font-size: 15px; font-weight: 650; }
+  .blank kbd { font: 600 11.5px var(--mono); color: var(--text-2); background: var(--fill); box-shadow: inset 0 0 0 1px var(--line); border-radius: 6px; padding: 1px 6px; }
+  .blank p { margin: 2px 0; }
+  .xterm-viewport { scrollbar-color: rgba(255,255,255,.18) transparent; scrollbar-width: thin; }
   #park { display: none; }
 
-  #send { display: flex; gap: 6px; align-items: flex-end; padding: 6px 8px; background: var(--panel); border-top: 1px solid var(--line); }
-  #send textarea { flex: 1; resize: none; height: 28px; max-height: 140px; font: 13px var(--mono); user-select: text; }
-  #send select { height: 28px; max-width: 200px; }
-  #send button { height: 28px; }
-  #go { background: var(--accent); border-color: var(--accent); color: #0e0f12; font-weight: 600; }
+  #send { display: flex; gap: 8px; align-items: flex-end; padding: 8px; border-radius: 14px; }
+  #send textarea { flex: 1; resize: none; height: 32px; max-height: 140px; font: 13px var(--mono); user-select: text; }
+  #send select { height: 32px; max-width: 210px; }
+  #send button { height: 32px; padding: 0 18px; }
 
-  #status { grid-area: status; display: flex; align-items: center; gap: 14px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
-  #usage { display: flex; gap: 14px; flex: 1; min-width: 0; overflow: hidden; }
+  #status { grid-area: status; display: flex; align-items: center; gap: 14px; padding: 2px 6px; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  #usage { display: flex; gap: 8px; flex: 1; min-width: 0; overflow: hidden; }
+  #usage > span { background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px var(--line); border-radius: 999px; padding: 2px 11px; }
   #usage b { color: var(--text); font-weight: 600; }
-  .hot { color: var(--busy); }
-  .full { color: var(--needs); }
-  #status button { border: 0; background: none; color: var(--dim); padding: 0 4px; }
-  #status button.new { color: var(--accent); font-weight: 600; }
+  #status button { height: 22px; padding: 0 11px; color: var(--text-2); font-size: 12px; }
+  #status button.new { background: var(--accent); color: #111114; font-weight: 650; }
   #note { color: var(--needs); }
 
-  #drawer { position: fixed; right: 0; top: 0; bottom: 24px; width: 380px; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; z-index: 5; }
-  #drawer h4 { margin: 0; padding: 8px 12px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); border-bottom: 1px solid var(--line); display: flex; }
+  #drawer { position: fixed; right: var(--gap); top: var(--gap); bottom: 44px; width: 380px; display: flex; flex-direction: column; z-index: 5; overflow: hidden; animation: slide .2s var(--ease); }
+  #drawer h4 { margin: 0; padding: 12px 10px 8px 16px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); display: flex; align-items: center; }
   #drawer h4 span { flex: 1; }
-  #drawer .list { flex: 1; overflow-y: auto; min-height: 0; user-select: text; }
-  .item { padding: 7px 12px; border-bottom: 1px solid var(--line); }
-  .item .meta { color: var(--dim); font-size: 11px; display: flex; gap: 8px; }
+  #drawer .list { flex: 1; overflow-y: auto; min-height: 0; user-select: text; padding: 0 8px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  .item { padding: 8px 10px; margin-bottom: 6px; border-radius: var(--control); background: rgba(0,0,0,.26); box-shadow: inset 0 0 0 1px var(--line); }
+  .item .meta { color: var(--text-3); font-size: 11.5px; display: flex; gap: 8px; margin-bottom: 2px; }
   .item .meta .Delivered { color: var(--ok); }
   .item .meta .Waiting { color: var(--busy); }
   .item .meta .Failed, .item .meta .Expired { color: var(--needs); }
   .item .text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow: hidden; }
 
-  #menu { position: fixed; z-index: 9; background: var(--raised); border: 1px solid var(--line); border-radius: 3px; padding: 3px; display: grid; min-width: 150px; }
-  #menu button { border: 0; background: none; text-align: left; padding: 5px 10px; }
-  #menu button:hover, #menu button:focus-visible { background: var(--line); }
+  #menu { position: fixed; z-index: 9; padding: 5px; display: grid; gap: 2px; min-width: 170px; border-radius: 12px; animation: rise .16s var(--ease); }
+  #menu button { background: none; box-shadow: none; border-radius: 8px; text-align: left; padding: 6px 10px; }
+  #menu button:hover, #menu button:focus-visible { background: var(--fill-2); outline: none; }
 
-  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 16px; width: min(560px, 92vw); }
-  dialog::backdrop { background: rgba(0, 0, 0, .55); }
-  dialog h3 { margin: 0 0 12px; font-size: 14px; }
-  dialog label { display: grid; gap: 4px; margin-bottom: 10px; color: var(--dim); }
-  dialog textarea { resize: vertical; font: 13px var(--mono); }
-  dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 0; padding: 0; }
-  dialog menu button { padding: 5px 14px; }
-  dialog menu button.go { background: var(--accent); border-color: var(--accent); color: #0e0f12; font-weight: 600; }
+  dialog { color: var(--text); border: 0; border-radius: 22px; padding: 20px; width: min(560px, 92vw); background: var(--glass); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge); }
+  dialog[open] { animation: rise .2s var(--ease); }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  dialog h3 { margin: 0 0 14px; font-size: 17px; font-weight: 650; letter-spacing: -.02em; }
+  dialog label { display: grid; gap: 5px; margin-bottom: 12px; color: var(--text-2); font-size: 12.5px; }
+  dialog input, dialog select, dialog textarea { font-size: 13px; }
+  dialog textarea { resize: vertical; font-family: var(--mono); }
+  dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 4px 0 0; padding: 0; }
+  dialog menu button { height: 32px; padding: 0 18px; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.985); } }
+  @keyframes slide { from { opacity: 0; transform: translateX(14px); } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<aside id="side">
-  <div id="brand">MoonwakeDock</div>
+<aside id="side" class="glass">
+  <div id="brand">MoonwakeDock<small>agents on this machine</small></div>
   <div id="tree"></div>
   <button id="addSpace" title="Add a workspace">+ Workspace</button>
 </aside>
 <main>
-  <div id="tabs"><div id="tabList"></div><button id="split" title="Two terminals side by side (Alt+\)">Split</button></div>
+  <div id="tabs" class="glass"><div id="tabList"></div><button id="split" title="Two terminals side by side (Alt+\)">Split</button></div>
   <div id="panes">
     <section class="pane focus" data-pane="0"><div class="bar"></div><div class="host"></div></section>
     <section class="pane" data-pane="1" hidden><div class="bar"></div><div class="host"></div></section>
   </div>
-  <form id="send">
+  <form id="send" class="glass">
     <select id="to" title="Who gets it (Alt+P)"></select>
     <select id="how" title="How it is delivered">
       <option value="prompt:when-idle">Prompt when idle</option>
@@ -131,43 +166,53 @@
       <option value="message:inbox">Message to its inbox</option>
     </select>
     <textarea id="text" placeholder="Prompt or message. Enter sends, Shift+Enter adds a line."></textarea>
-    <button id="go">Send</button>
+    <button id="go" class="primary">Send</button>
   </form>
 </main>
 <footer id="status">
   <div id="usage"></div>
   <span id="note"></span>
+  <button id="lookButton" title="Backdrop and accent colour">Appearance</button>
   <button id="sentButton" title="What you sent and whether it arrived (Alt+I)">Sent</button>
   <button id="inboxButton" title="Messages from agents to you (Alt+I)">Inbox</button>
 </footer>
-<aside id="drawer" hidden>
+<aside id="drawer" class="glass" hidden>
   <h4><span>Inbox</span><button class="x" id="drawerClose" title="Close (Esc)">×</button></h4>
   <div class="list" id="inboxList"></div>
   <h4><span>Sent</span></h4>
   <div class="list" id="sentList"></div>
 </aside>
-<div id="menu" hidden></div>
+<div id="menu" class="glass" hidden></div>
 <div id="park"></div>
 <dialog id="launch">
   <form method="dialog">
     <h3 id="launchTitle"></h3>
     <label>Model
       <input id="model" list="models" placeholder="default" autocomplete="off">
-      <datalist id="models"><option value="opus"><option value="sonnet"><option value="haiku"><option value="fable"></datalist>
+      <datalist id="models"></datalist>
     </label>
     <label id="accountPart">Account
       <select id="account"></select>
     </label>
-    <div id="promptPart">
-      <label>Extra system prompt
-        <textarea id="extra" rows="8" placeholder="Added after the session briefing line"></textarea>
-      </label>
-      <label>Load from a file <input id="promptFile" type="file" accept=".md,.txt,text/*"></label>
-    </div>
+    <label>Extra system prompt
+      <textarea id="extra" rows="8" placeholder="Added after the session briefing line"></textarea>
+    </label>
+    <label>Load from a file <input id="promptFile" type="file" accept=".md,.txt,text/*"></label>
     <menu>
       <button value="cancel" formnovalidate>Cancel</button>
-      <button value="start" class="go">Start</button>
+      <button value="start" class="primary">Start</button>
     </menu>
+  </form>
+</dialog>
+<dialog id="look">
+  <form method="dialog">
+    <h3>Appearance</h3>
+    <label>Backdrop
+      <select id="backdrop"><option value="black">Black</option><option value="gradient">Dark gradient</option><option value="image">Custom image</option></select>
+    </label>
+    <label id="imagePart">Image file <input id="backdropFile" type="file" accept="image/*"></label>
+    <label>Accent colour <input id="accent" type="color"></label>
+    <menu><button value="done" class="primary">Done</button></menu>
   </form>
 </dialog>
 <dialog id="space">
@@ -177,15 +222,17 @@
     <label>Folder <input id="spaceFolder" required autocomplete="off" placeholder="D:\Projects\something"></label>
     <menu>
       <button value="cancel" formnovalidate>Cancel</button>
-      <button value="add" class="go">Add</button>
+      <button value="add" class="primary">Add</button>
     </menu>
   </form>
 </dialog>
 <script src="/assets/xterm.js"></script>
 <script src="/assets/addon-fit.js"></script>
+<script src="/assets/addon-webgl.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const CLEAR_KEYS = ["\x0b", "\x15"], CLEAR_ROUNDS = 30, CLEAR_GAP_MS = 6;
+const BLANK = "<b>No terminal here yet</b><p>Pick a session on the left or a tab above.</p><p><kbd>Alt+N</kbd> new session <kbd>Alt+1..9</kbd> tabs <kbd>Alt+\\</kbd> split</p><p><kbd>Alt+P</kbd> prompt bar <kbd>Alt+I</kbd> inbox <kbd>Alt+W</kbd> close tab</p>";
 const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you" };
 let token = new URLSearchParams(location.search).get("token") || localStorage.getItem("dockToken") || prompt("MoonwakeDock token");
 localStorage.setItem("dockToken", token);
@@ -194,6 +241,17 @@ let sessions = [], spaces = [], tools = [], sent = [];
 let tabs = saved.tabs || [], panes = saved.panes || [null, null], split = !!saved.split, focus = 0;
 let inbox = JSON.parse(localStorage.getItem("dockInbox") || "[]"), inboxSeen = Number(localStorage.getItem("dockInboxSeen") || 0);
 const open = new Map();
+let drawn = "";
+const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
+const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920;
+let look = JSON.parse(localStorage.getItem("dockLook") || "{}");
+function applyLook() {
+  document.documentElement.dataset.backdrop = look.backdrop === "image" && !look.image ? "black" : look.backdrop || "black";
+  document.documentElement.style.setProperty("--accent", look.accent || DEFAULT_ACCENT);
+  document.documentElement.style.setProperty("--backdrop-image", look.image ? `url(${look.image})` : "none");
+  try { localStorage.setItem("dockLook", JSON.stringify(look)); } catch { note("That image is too large to keep"); }
+}
+applyLook();
 
 async function api(path, body) {
   const reply = await fetch(path, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
@@ -208,6 +266,7 @@ const node = (tag, className, text) => { const made = document.createElement(tag
 const byId = (id) => sessions.find((one) => one.sessionId === id);
 const stateOf = (session) => (session.needsUser ? "needs" : session.status);
 const modelOf = (session) => session.model || session.agentId;
+const shortModel = (session) => modelOf(session).replace(/^claude-/, "");
 const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const remember = () => localStorage.setItem("dockLayout", JSON.stringify({ tabs, panes, split }));
 
@@ -228,10 +287,15 @@ function attach(id) {
   if (open.has(id)) return open.get(id);
   const el = node("div", "term");
   $("park").append(el);
-  const term = new Terminal({ scrollback: 5000, fontFamily: "Cascadia Mono, Consolas, monospace", fontSize: 14, theme: { background: "#0e0f12", selectionBackground: "#35507f" } });
+  const term = new Terminal({ scrollback: 5000, fontFamily: "Cascadia Mono, Consolas, monospace", fontSize: 14, theme: { background: "#0b0b0e", foreground: "#f0f0f3", selectionBackground: "#3d4f86" } });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(el);
+  try {
+    const painter = new WebglAddon.WebglAddon();
+    painter.onContextLoss(() => painter.dispose());
+    term.loadAddon(painter);
+  } catch { note("Fast terminal drawing is unavailable; using the slower one"); }
   const one = { id, el, term, fit, socket: null, selected: false };
   const send = (text) => one.socket?.readyState === 1 && one.socket.send(new TextEncoder().encode(text));
   const select = (on) => { if (one.selected !== on) { one.selected = on; bars(); } };
@@ -309,7 +373,7 @@ function layout() {
     const one = id && attach(id);
     for (const child of [...host.children]) if (child !== one?.el) (child.classList.contains("term") ? $("park") : document.createDocumentFragment()).append(child);
     if (one && one.el.parentNode !== host) host.append(one.el);
-    if (!one) host.append(node("div", "blank", tabs.length ? "Pick a tab." : "Pick a session on the left, or start one with + (Alt+N)."));
+    if (!one) host.append(Object.assign(node("div", "blank"), { innerHTML: BLANK }));
   });
   for (const [id, one] of open) if (!panes.includes(id)) $("park").append(one.el);
   remember();
@@ -320,7 +384,9 @@ function layout() {
 function refit() {
   for (const id of panes) {
     const one = id && open.get(id);
-    if (one && one.el.offsetWidth) one.fit.fit();
+    if (!one || !one.el.offsetWidth) continue;
+    one.fit.fit();
+    if (one.socket?.readyState === 1) one.socket.send(JSON.stringify({ cols: one.term.cols, rows: one.term.rows }));
   }
 }
 
@@ -359,7 +425,7 @@ function chrome() {
       const row = node("div", "row" + (panes.includes(session.sessionId) ? " open" : "")), end = node("button", "x", "×");
       end.title = "End this session";
       end.onclick = guard((event) => { event.stopPropagation(); return endSession(session); });
-      row.append(node("span", "dot " + stateOf(session)), node("span", "name", session.name), node("small", "", modelOf(session)), end);
+      row.append(node("span", "dot " + stateOf(session)), node("span", "name", session.name), node("span", "model", shortModel(session)), end);
       row.title = `${session.name} · ${modelOf(session)} · ${STATE_TEXT[stateOf(session)]}\n${session.workingFolder}`;
       row.onclick = () => show(session.sessionId);
       tree.append(row);
@@ -375,7 +441,7 @@ function chrome() {
     tab.title = `Alt+${index + 1}`;
     close.title = "Close the tab (the session keeps running)";
     close.onclick = (event) => { event.stopPropagation(); closeTab(id); };
-    tab.append(node("span", "dot " + stateOf(session)), node("span", "", session.name), node("small", "", modelOf(session)), close);
+    tab.append(node("span", "dot " + stateOf(session)), node("span", "", session.name), node("span", "model", shortModel(session)), close);
     tab.onclick = () => show(id);
     list.append(tab);
   });
@@ -420,13 +486,13 @@ const configure = guard(async (tool, workspaceId) => {
   account.value = accounts.some((one) => one.id === last.accountId) ? last.accountId : "";
   $("accountPart").hidden = !accounts.length;
   $("launchTitle").textContent = `New ${tool.name} in ${spaces.find((one) => one.id === workspaceId)?.name || "workspace"}`;
+  $("models").replaceChildren(...(MODELS[tool.agentId] || []).map((name) => new Option("", name)));
   model.value = last.model || "";
   extra.value = last.systemPrompt || "";
-  $("promptPart").hidden = tool.agentId !== "claude";
   dialog.returnValue = "";
   dialog.onclose = () => {
     if (dialog.returnValue !== "start") return;
-    const chosen = { model: model.value.trim(), systemPrompt: tool.agentId === "claude" ? extra.value : "", accountId: account.value || undefined };
+    const chosen = { model: model.value.trim(), systemPrompt: extra.value, accountId: account.value || undefined };
     localStorage.setItem("dockLaunch:" + tool.agentId, JSON.stringify(chosen));
     start({ agentId: tool.agentId, ...chosen }, workspaceId);
   };
@@ -510,7 +576,9 @@ async function refresh() {
     [sessions, spaces] = await Promise.all([api("/v1/agents"), api("/v1/workspaces")]);
     for (const [id, one] of open) if (!one.socket && byId(id)?.live) one.connect();
     for (const id of [...open.keys()]) if (!byId(id)?.live) closeTab(id);
-    if (tabs.some((id) => !byId(id)?.live)) { tabs = tabs.filter((id) => byId(id)?.live); layout(); } else chrome();
+    const now = JSON.stringify([spaces, sessions.map((one) => [one.sessionId, one.name, one.live, stateOf(one), modelOf(one), one.accountName, one.workspaceId, one.workingFolder, Math.round(one.usage?.context?.used_percentage ?? -1)])]);
+    if (tabs.some((id) => !byId(id)?.live)) { tabs = tabs.filter((id) => byId(id)?.live); layout(); } else if (now !== drawn) chrome();
+    drawn = now;
   } catch (error) { note(error.message); }
 }
 async function mail() {
@@ -526,9 +594,20 @@ async function mail() {
   } catch (error) { note(error.message); }
 }
 
+$("lookButton").onclick = () => { $("backdrop").value = look.backdrop || "black"; $("accent").value = look.accent || DEFAULT_ACCENT; $("imagePart").hidden = $("backdrop").value !== "image"; $("look").showModal(); };
+$("backdrop").onchange = () => { look.backdrop = $("backdrop").value; $("imagePart").hidden = look.backdrop !== "image"; applyLook(); };
+$("accent").oninput = () => { look.accent = $("accent").value; applyLook(); };
+$("backdropFile").onchange = guard(async (event) => {
+  const bitmap = await createImageBitmap(event.target.files[0]), scale = Math.min(1, IMAGE_EDGE / Math.max(bitmap.width, bitmap.height));
+  const canvas = Object.assign(document.createElement("canvas"), { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  look.image = canvas.toDataURL("image/jpeg", .82);
+  applyLook();
+});
 $("split").onclick = () => { split = !split; if (split && !panes[1]) panes[1] = tabs.find((id) => !panes.includes(id)) || null; layout(); };
 document.querySelectorAll(".pane").forEach((pane, index) => pane.addEventListener("pointerdown", () => { if (focus !== index) { focus = index; chrome(); } }));
 addEventListener("resize", refit);
+addEventListener("focus", refit);
 new ResizeObserver(refit).observe($("panes"));
 document.addEventListener("pointerdown", (event) => { if (!$("menu").contains(event.target) && !event.target.closest(".space")) $("menu").hidden = true; });
 document.addEventListener("keydown", (event) => {

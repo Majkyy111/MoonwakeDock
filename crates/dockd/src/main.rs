@@ -677,6 +677,7 @@ fn router(app: App) -> Router {
         .route("/", get(|| async { axum::response::Html(include_str!("index.html")) }))
         .route("/assets/xterm.js", get(|| async { ([(CONTENT_TYPE, "text/javascript")], include_str!("vendor/xterm.min.js")) }))
         .route("/assets/addon-fit.js", get(|| async { ([(CONTENT_TYPE, "text/javascript")], include_str!("vendor/addon-fit.min.js")) }))
+        .route("/assets/addon-webgl.js", get(|| async { ([(CONTENT_TYPE, "text/javascript")], include_str!("vendor/addon-webgl.min.js")) }))
         .route("/assets/xterm.css", get(|| async { ([(CONTENT_TYPE, "text/css")], include_str!("vendor/xterm.min.css")) }))
         .with_state(app)
 }
@@ -704,6 +705,10 @@ fn main() {
         }
         _ => {}
     }
+    #[cfg(windows)]
+    unsafe {
+        SetConsoleCtrlHandler(std::ptr::null(), 0);
+    }
     let address = env::var("DOCKD_ADDR").unwrap_or_else(|_| "127.0.0.1:8870".into());
     let data_dir = env::var_os("DOCKD_DATA").map_or_else(|| data_home().join(APP_NAME), PathBuf::from);
     fs::create_dir_all(&data_dir).expect("the data folder");
@@ -725,6 +730,11 @@ fn main() {
     }
     #[cfg(windows)]
     window(&format!("http://{address}/?token={token}"), &data_dir.join("webview"));
+}
+
+#[cfg(windows)]
+extern "system" {
+    fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
 }
 
 fn owner_token(data_dir: &Path) -> io::Result<String> {
@@ -751,7 +761,7 @@ fn window(url: &str, profile: &Path) {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new().with_title(APP_NAME).with_inner_size(LogicalSize::new(1400.0, 900.0)).build(&event_loop).expect("the window");
     let mut context = wry::WebContext::new(Some(profile.to_path_buf()));
-    let _webview = wry::WebViewBuilder::new_with_web_context(&mut context).with_background_color((13, 14, 18, 255)).with_url(url).build(&window).expect("WebView2");
+    let _webview = wry::WebViewBuilder::new_with_web_context(&mut context).with_background_color((0, 0, 0, 255)).with_clipboard(true).with_url(url).build(&window).expect("WebView2");
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {

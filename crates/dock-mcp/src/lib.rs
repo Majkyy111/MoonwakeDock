@@ -14,7 +14,10 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{oneshot, Mutex as AsyncMutex, Notify},
+    sync::{
+        mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
+        oneshot, Mutex as AsyncMutex, Notify,
+    },
 };
 
 const PROTOCOL: &str = "2025-06-18";
@@ -29,26 +32,43 @@ pub struct ServerStatus {
     pub name: String,
     pub kind: &'static str,
     pub running: bool,
+    pub processes: usize,
     pub last_used_ms: Option<u64>,
     pub tools: Option<usize>,
     pub starts: u32,
 }
 
+type Caller = (String, String);
+
 struct Proc {
+    key: String,
     stdin: AsyncMutex<ChildStdin>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    callers: Mutex<HashMap<Caller, u64>>,
+    progress: Mutex<HashMap<String, String>>,
     next_id: AtomicU64,
     alive: AtomicBool,
     used: Mutex<Instant>,
     stop: Notify,
 }
 
-struct Waiting<'a>(&'a Proc, u64);
+struct Waiting<'a> {
+    proc: &'a Proc,
+    id: u64,
+    caller: Option<Caller>,
+    token: Option<String>,
+}
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        self.0.pending.lock().unwrap().remove(&self.1);
-        *self.0.used.lock().unwrap() = Instant::now();
+        self.proc.pending.lock().unwrap().remove(&self.id);
+        if let Some(caller) = &self.caller {
+            self.proc.callers.lock().unwrap().remove(caller);
+        }
+        if let Some(token) = &self.token {
+            self.proc.progress.lock().unwrap().remove(token);
+        }
+        *self.proc.used.lock().unwrap() = Instant::now();
     }
 }
 
@@ -57,17 +77,32 @@ impl Proc {
         self.stdin.lock().await.write_all(format!("{message}\n").as_bytes()).await.map_err(|error| error.to_string())
     }
 
-    async fn request(&self, method: &str, params: Option<&Value>) -> Result<Value, String> {
+    async fn request(&self, caller: Option<Caller>, method: &str, params: Option<&Value>) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, answer);
-        let _waiting = Waiting(self, id);
+        let token = caller.as_ref().zip(params.and_then(|params| params["_meta"].get("progressToken"))).map(|((session, _), token)| {
+            self.progress.lock().unwrap().insert(token.to_string(), session.clone());
+            token.to_string()
+        });
+        if let Some(caller) = &caller {
+            self.callers.lock().unwrap().insert(caller.clone(), id);
+        }
+        let _waiting = Waiting { proc: self, id, caller, token };
         let mut message = json!({ "jsonrpc": "2.0", "id": id, "method": method });
         if let Some(params) = params {
             message["params"] = params.clone();
         }
         self.send(&message).await?;
-        answered.await.map_err(|_| "the MCP server stopped before it answered".into())
+        answered.await.map_err(|_| "the request ended without an answer".into())
+    }
+
+    async fn cancel(&self, session: &str, params: &Value) {
+        let found = self.callers.lock().unwrap().remove(&(session.to_owned(), params["requestId"].to_string()));
+        if let Some(id) = found {
+            self.pending.lock().unwrap().remove(&id);
+            let _ = self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": params["reason"] } })).await;
+        }
     }
 }
 
@@ -75,7 +110,8 @@ struct Server {
     definition: Value,
     cache_file: PathBuf,
     cache: Mutex<Map<String, Value>>,
-    slot: Mutex<Option<Arc<Proc>>>,
+    procs: Mutex<HashMap<String, Arc<Proc>>>,
+    listeners: Mutex<Vec<(String, UnboundedSender<Value>)>>,
     starting: AsyncMutex<()>,
     last_used: Mutex<Option<SystemTime>>,
     starts: AtomicU32,
@@ -87,7 +123,20 @@ impl Server {
         let cache_file = cache_dir.join(format!("{safe}.json"));
         let stored: Value = fs::read(&cache_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let cache = if stored["definition"] == definition { stored["answers"].as_object().cloned().unwrap_or_default() } else { Map::new() };
-        Self { definition, cache_file, cache: Mutex::new(cache), slot: Mutex::default(), starting: AsyncMutex::default(), last_used: Mutex::default(), starts: AtomicU32::new(0) }
+        Self {
+            definition,
+            cache_file,
+            cache: Mutex::new(cache),
+            procs: Mutex::default(),
+            listeners: Mutex::default(),
+            starting: AsyncMutex::default(),
+            last_used: Mutex::default(),
+            starts: AtomicU32::new(0),
+        }
+    }
+
+    fn key<'a>(&self, session: &'a str) -> &'a str {
+        if self.definition["perSession"] == true { session } else { "" }
     }
 
     fn cached(&self, method: &str) -> Option<Value> {
@@ -105,22 +154,36 @@ impl Server {
         let _ = fs::create_dir_all(self.cache_file.parent().unwrap()).and_then(|()| fs::write(&pending, stored.to_string())).and_then(|()| fs::rename(&pending, &self.cache_file));
     }
 
-    fn live(&self) -> Option<Arc<Proc>> {
-        let slot = self.slot.lock().unwrap();
-        let proc = slot.as_ref().filter(|proc| proc.alive.load(Ordering::Relaxed))?;
+    fn live(&self, key: &str) -> Option<Arc<Proc>> {
+        let procs = self.procs.lock().unwrap();
+        let proc = procs.get(key).filter(|proc| proc.alive.load(Ordering::Relaxed))?;
         *proc.used.lock().unwrap() = Instant::now();
         Some(proc.clone())
     }
 
-    fn stop(&self) {
-        if let Some(proc) = self.slot.lock().unwrap().take() {
-            proc.stop.notify_one();
+    fn stop(&self, session: Option<&str>) {
+        let mut procs = self.procs.lock().unwrap();
+        procs.retain(|key, proc| {
+            let stopped = session.is_none_or(|session| session == key);
+            if stopped {
+                proc.stop.notify_one();
+            }
+            !stopped
+        });
+        if let Some(session) = session {
+            self.listeners.lock().unwrap().retain(|(listener, _)| listener != session);
         }
     }
 
-    async fn running(self: &Arc<Self>, idle: Duration) -> Result<Arc<Proc>, String> {
+    fn tell(&self, proc: &Proc, message: &Value) {
+        let token = message["params"]["progressToken"].to_string();
+        let session = proc.progress.lock().unwrap().get(&token).cloned().unwrap_or_else(|| proc.key.clone());
+        self.listeners.lock().unwrap().retain(|(listener, stream)| !(session.is_empty() || *listener == session) || stream.send(message.clone()).is_ok());
+    }
+
+    async fn running(self: &Arc<Self>, key: &str, idle: Duration) -> Result<Arc<Proc>, String> {
         let _starting = self.starting.lock().await;
-        if let Some(proc) = self.live() {
+        if let Some(proc) = self.live(key) {
             return Ok(proc);
         }
         let program = self.definition["command"].as_str().unwrap_or("");
@@ -138,8 +201,11 @@ impl Server {
         command.process_group(0);
         let mut child = command.spawn().map_err(|error| format!("{program} could not be started: {error}"))?;
         let proc = Arc::new(Proc {
+            key: key.to_owned(),
             stdin: AsyncMutex::new(child.stdin.take().unwrap()),
             pending: Mutex::default(),
+            callers: Mutex::default(),
+            progress: Mutex::default(),
             next_id: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             used: Mutex::new(Instant::now()),
@@ -153,27 +219,27 @@ impl Server {
             proc.stop.notify_one();
         }
         ready.map(|()| {
-            *self.slot.lock().unwrap() = Some(proc.clone());
+            self.procs.lock().unwrap().insert(key.to_owned(), proc.clone());
             proc
         })
     }
 
     async fn greet(&self, proc: &Proc, program: &str) -> Result<(), String> {
         let hello = json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "MoonwakeDock", "version": env!("CARGO_PKG_VERSION") } });
-        let reply = tokio::time::timeout(START_TIMEOUT, proc.request("initialize", Some(&hello))).await.map_err(|_| format!("{program} did not answer initialize"))??;
+        let reply = tokio::time::timeout(START_TIMEOUT, proc.request(None, "initialize", Some(&hello))).await.map_err(|_| format!("{program} did not answer initialize"))??;
         let result = reply.get("result").cloned().ok_or_else(|| format!("{program} refused initialize: {}", reply["error"]["message"]))?;
         proc.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await?;
         let lists_tools = result["capabilities"].get("tools").is_some();
         self.remember("initialize", Some(result));
         if lists_tools {
-            if let Some(tools) = proc.request("tools/list", None).await?.get("result").filter(|result| result.get("nextCursor").is_none()) {
+            if let Some(tools) = proc.request(None, "tools/list", None).await?.get("result").filter(|result| result.get("nextCursor").is_none()) {
                 self.remember("tools/list", Some(tools.clone()));
             }
         }
         Ok(())
     }
 
-    async fn answer(self: &Arc<Self>, method: &str, params: Option<&Value>, idle: Duration) -> Result<Value, String> {
+    async fn answer(self: &Arc<Self>, session: &str, id: &Value, method: &str, params: Option<&Value>, idle: Duration) -> Result<Value, String> {
         if method == "ping" {
             return Ok(json!({ "result": {} }));
         }
@@ -185,12 +251,12 @@ impl Server {
         if let Some(reply) = from_cache() {
             return Ok(reply);
         }
-        let proc = self.running(idle).await?;
+        let proc = self.running(self.key(session), idle).await?;
         *self.last_used.lock().unwrap() = Some(SystemTime::now());
         if let Some(reply) = from_cache() {
             return Ok(reply);
         }
-        let reply = proc.request(method, params).await?;
+        let reply = proc.request(Some((session.to_owned(), id.to_string())), method, params).await?;
         if cacheable {
             if let Some(result) = reply.get("result").filter(|result| result.get("nextCursor").is_none()) {
                 self.remember(method, Some(result.clone()));
@@ -205,17 +271,21 @@ async fn read(server: Arc<Server>, proc: Arc<Proc>, stdout: ChildStdout) {
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
         let Some(method) = message["method"].as_str() else {
+            *proc.used.lock().unwrap() = Instant::now();
             if let Some(answer) = message["id"].as_u64().and_then(|id| proc.pending.lock().unwrap().remove(&id)) {
                 let _ = answer.send(message);
             }
             continue;
         };
-        if let Some(list) = method.strip_prefix("notifications/").and_then(|rest| rest.strip_suffix("_changed")) {
-            server.remember(list, None);
-        } else if !message["id"].is_null() {
+        if !message["id"].is_null() {
             let reply = if method == "ping" { json!({ "result": {} }) } else { json!({ "error": { "code": -32601, "message": "not supported by the hub" } }) };
             let _ = proc.send(&envelope(message["id"].clone(), Ok(reply))).await;
+            continue;
         }
+        if let Some(list) = method.strip_prefix("notifications/").and_then(|rest| rest.strip_suffix("_changed")) {
+            server.remember(list, None);
+        }
+        server.tell(&proc, &message);
     }
     proc.alive.store(false, Ordering::Relaxed);
     proc.pending.lock().unwrap().clear();
@@ -229,15 +299,18 @@ async fn watch(server: Arc<Server>, proc: Arc<Proc>, mut child: Child, idle: Dur
             () = proc.stop.notified() => break,
             _ = child.wait() => break,
             () = tokio::time::sleep(left.max(Duration::from_millis(20))) => {
-                let mut slot = server.slot.lock().unwrap();
+                let mut procs = server.procs.lock().unwrap();
                 if proc.used.lock().unwrap().elapsed() >= idle && proc.pending.lock().unwrap().is_empty() {
-                    slot.take_if(|current| Arc::ptr_eq(current, &proc));
+                    if procs.get(&proc.key).is_some_and(|current| Arc::ptr_eq(current, &proc)) {
+                        procs.remove(&proc.key);
+                    }
                     break;
                 }
             }
         }
     }
     proc.alive.store(false, Ordering::Relaxed);
+    proc.pending.lock().unwrap().clear();
     if let Some(pid) = child.id() {
         #[cfg(windows)]
         let mut killer = Command::new("taskkill");
@@ -280,7 +353,7 @@ impl Hub {
         current.retain(|name, server| {
             let kept = servers.get(name) == Some(&server.definition);
             if !kept {
-                server.stop();
+                server.stop(None);
             }
             kept
         });
@@ -292,14 +365,39 @@ impl Hub {
         }
     }
 
+    fn server(&self, name: &str) -> Option<Arc<Server>> {
+        self.servers.lock().unwrap().get(name).cloned()
+    }
+
     pub async fn handle(&self, server: &str, request: Value) -> Option<Value> {
-        let id = request.get("id").filter(|id| !id.is_null())?.clone();
-        let found = self.servers.lock().unwrap().get(server).cloned();
+        self.handle_for(server, "", request).await
+    }
+
+    pub async fn handle_for(&self, server: &str, session: &str, request: Value) -> Option<Value> {
+        let found = self.server(server);
+        let method = request["method"].as_str().unwrap_or("");
+        let Some(id) = request.get("id").filter(|id| !id.is_null()) else {
+            let proc = found.filter(|_| method == "notifications/cancelled").and_then(|found| found.live(found.key(session)));
+            if let Some(proc) = proc {
+                proc.cancel(session, &request["params"]).await;
+            }
+            return None;
+        };
         let answer = match found {
-            Some(found) => found.answer(request["method"].as_str().unwrap_or(""), request.get("params"), self.idle).await,
+            Some(found) => found.answer(session, id, method, request.get("params"), self.idle).await,
             None => Err(format!("unknown MCP server {server}")),
         };
-        Some(envelope(id, answer))
+        Some(envelope(id.clone(), answer))
+    }
+
+    pub fn subscribe(&self, server: &str, session: &str) -> Option<UnboundedReceiver<Value>> {
+        let (stream, messages) = unbounded_channel();
+        self.server(server)?.listeners.lock().unwrap().push((session.to_owned(), stream));
+        Some(messages)
+    }
+
+    pub fn end_session(&self, session: &str) {
+        self.servers.lock().unwrap().values().for_each(|server| server.stop(Some(session)));
     }
 
     pub fn status(&self) -> Vec<ServerStatus> {
@@ -308,13 +406,17 @@ impl Hub {
             .lock()
             .unwrap()
             .iter()
-            .map(|(name, server)| ServerStatus {
-                name: name.clone(),
-                kind: if server.definition.get("command").is_some() { "stdio" } else { "http" },
-                running: server.slot.lock().unwrap().as_ref().is_some_and(|proc| proc.alive.load(Ordering::Relaxed)),
-                last_used_ms: server.last_used.lock().unwrap().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map(|at| at.as_millis() as u64),
-                tools: server.cached("tools/list").and_then(|list| list["tools"].as_array().map(Vec::len)),
-                starts: server.starts.load(Ordering::Relaxed),
+            .map(|(name, server)| {
+                let processes = server.procs.lock().unwrap().values().filter(|proc| proc.alive.load(Ordering::Relaxed)).count();
+                ServerStatus {
+                    name: name.clone(),
+                    kind: if server.definition.get("command").is_some() { "stdio" } else { "http" },
+                    running: processes > 0,
+                    processes,
+                    last_used_ms: server.last_used.lock().unwrap().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map(|at| at.as_millis() as u64),
+                    tools: server.cached("tools/list").and_then(|list| list["tools"].as_array().map(Vec::len)),
+                    starts: server.starts.load(Ordering::Relaxed),
+                }
             })
             .collect();
         status.sort_by(|a, b| a.name.cmp(&b.name));
@@ -324,6 +426,6 @@ impl Hub {
 
 impl Drop for Hub {
     fn drop(&mut self) {
-        self.servers.lock().unwrap().values().for_each(|server| server.stop());
+        self.servers.lock().unwrap().values().for_each(|server| server.stop(None));
     }
 }
