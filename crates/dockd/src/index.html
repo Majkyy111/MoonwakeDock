@@ -10,8 +10,8 @@
   :root {
     --text: #f5f5f7; --text-2: rgba(245,245,247,.72); --text-3: rgba(245,245,247,.5); --line: rgba(255,255,255,.09);
     --accent: #9fb7ff; --ok: #8fd3a8; --busy: #f3c677; --needs: #ec8fb1; --ink: #0b0b0e;
-    --glass: linear-gradient(135deg, rgba(255,255,255,.13), rgba(255,255,255,.035) 42%, rgba(255,255,255,.075)), rgba(14,14,18,.46);
-    --glass-edge: inset 0 0 0 1px rgba(255,255,255,.1), inset 0 1.5px 0 rgba(255,255,255,.3), inset 0 -1px 0 rgba(255,255,255,.06), 0 24px 48px -28px rgba(0,0,0,.8);
+    --glass: linear-gradient(160deg, rgba(255,255,255,.14), rgba(255,255,255,.04) 36%, rgba(255,255,255,.02) 70%, rgba(255,255,255,.07)), rgba(16,16,20,.62);
+    --glass-edge: inset 0 0 0 1px rgba(255,255,255,.09), inset 0 1.5px 0 rgba(255,255,255,.34), inset 0 28px 36px -30px rgba(255,255,255,.16), inset 0 -1px 0 rgba(255,255,255,.05), 0 30px 60px -30px #000, 0 2px 6px rgba(0,0,0,.5);
     --glass-blur: blur(26px) saturate(1.7);
     --fill: rgba(255,255,255,.07); --fill-2: rgba(255,255,255,.13);
     --ease: cubic-bezier(.32,.72,0,1); --fast: .17s var(--ease);
@@ -28,7 +28,7 @@
     radial-gradient(40vmax 30vmax at 94% 80%, rgba(236,143,177,.2), transparent 70%),
     linear-gradient(180deg, #09090b 0%, #1a1b21 37%, #4e515c 51.6%, #121317 52.4%, #09090b 100%); }
   html[data-backdrop=image] body::before { background: linear-gradient(rgba(0,0,0,.45), rgba(0,0,0,.45)), var(--backdrop-image) center / cover; }
-  body { background: none; display: grid; grid-template: "side main" 1fr "status status" auto / 256px 1fr; gap: var(--gap); padding: var(--gap); }
+  body { background: none; display: grid; grid-template: "side main" 1fr / 256px 1fr; gap: var(--gap); padding: var(--gap); }
   .glass { background: var(--glass); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge); border-radius: var(--panel); }
   button, select, input, textarea { font: inherit; color: var(--text); }
   button { background: var(--fill); border: 0; border-radius: 999px; padding: 4px 12px; cursor: pointer; box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px var(--line); transition: background var(--fast), color var(--fast), transform var(--fast), box-shadow var(--fast); }
@@ -65,7 +65,26 @@
   .row .x { opacity: 0; transition: opacity var(--fast), background var(--fast), color var(--fast); }
   .row:hover .x { opacity: 1; }
   .none { padding: 5px 10px; color: var(--text-3); font-size: 12px; }
-  #addSpace { margin: 10px; padding: 7px; }
+  #lower { display: grid; gap: 8px; padding: 8px 10px 0; }
+  #needs { text-align: left; border-radius: var(--control); padding: 8px 11px; font-weight: 650; color: var(--needs); background: color-mix(in srgb, var(--needs) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--needs) 40%, transparent); }
+  #needs:hover { background: color-mix(in srgb, var(--needs) 24%, transparent); }
+  #usage { display: grid; gap: 6px; color: var(--text-3); font-size: 11.5px; }
+  .acct { display: grid; gap: 5px; padding: 8px 11px; border-radius: var(--control); background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px var(--line); }
+  .acct b { color: var(--text-2); font-size: 12px; font-weight: 600; }
+  .meter { display: grid; grid-template-columns: 32px 1fr 30px; gap: 8px; align-items: center; }
+  .meter .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .track { height: 5px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; }
+  .track i { display: block; height: 100%; border-radius: inherit; background: var(--text-2); transition: width .5s var(--ease), background var(--fast); }
+  .meter.hot .track i { background: var(--busy); }
+  .meter.full .track i { background: var(--needs); }
+  #foot { display: flex; align-items: center; gap: 6px; padding: 10px; }
+  #addSpace { flex: 1; height: 32px; }
+  .icon { position: relative; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 50%; color: var(--text-2); flex: none; }
+  .icon:hover { color: var(--text); }
+  .icon svg { width: 16px; height: 16px; }
+  .icon i { position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #111114; font: 700 10px/16px "Segoe UI", sans-serif; }
+  .icon i:empty { display: none; }
+  .flip { animation: flip .32s var(--ease); }
 
   main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--gap); }
   #tabs { display: flex; align-items: center; gap: 6px; padding: 5px; min-height: 40px; border-radius: 14px; }
@@ -79,12 +98,15 @@
   #split.on { color: #111114; background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); font-weight: 650; }
   #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: var(--gap); }
   #panes.two { grid-template-columns: 1fr 1fr; }
-  .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--panel); background: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 24px 48px -28px rgba(0,0,0,.8); transition: box-shadow var(--fast); }
-  #panes.two .pane.focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), 0 24px 48px -28px rgba(0,0,0,.8); }
+  .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--panel); background: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 30px 60px -30px #000; transition: box-shadow var(--fast); }
+  #panes.two .pane .bar, #panes.two .pane .host { transition: opacity var(--fast); }
+  #panes.two .pane:not(.focus) .bar { opacity: .62; }
+  #panes.two .pane:not(.focus) .host { opacity: .7; }
+  #panes.two .pane.focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent), 0 30px 60px -28px #000; }
   .bar { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; min-height: 36px; white-space: nowrap; background: linear-gradient(rgba(255,255,255,.085), rgba(255,255,255,.035)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 -1px 0 var(--line); }
-  .bar b { font-weight: 650; flex: none; letter-spacing: -.01em; }
-  .bar .model { font-size: 12.5px; padding: 2px 9px; }
-  .bar .fact { color: var(--text-2); flex: none; }
+  .bar b { font-size: 13.5px; font-weight: 650; flex: none; letter-spacing: -.01em; }
+  .bar .model { font-size: 13px; font-weight: 700; padding: 2px 10px; color: color-mix(in srgb, var(--accent) 30%, #fff); background: color-mix(in srgb, var(--accent) 26%, transparent); }
+  .bar .fact { color: var(--text-3); font-size: 12px; flex: none; }
   .bar .folder { color: var(--text-3); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; font: 12px var(--mono); }
   .bar .state { flex: none; font-weight: 600; font-size: 12px; padding: 2px 9px; border-radius: 8px; transition: background var(--fast), color var(--fast); }
   .bar .state.working { background: rgba(243,198,119,.16); color: var(--busy); }
@@ -107,15 +129,9 @@
   #send select { height: 32px; max-width: 210px; }
   #send button { height: 32px; padding: 0 18px; }
 
-  #status { grid-area: status; display: flex; align-items: center; gap: 14px; padding: 2px 6px; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; }
-  #usage { display: flex; gap: 8px; flex: 1; min-width: 0; overflow: hidden; }
-  #usage > span { background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px var(--line); border-radius: 999px; padding: 2px 11px; }
-  #usage b { color: var(--text); font-weight: 600; }
-  #status button { height: 22px; padding: 0 11px; color: var(--text-2); font-size: 12px; }
-  #status button.new { background: var(--accent); color: #111114; font-weight: 650; }
-  #note { color: var(--needs); }
+  #note { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 8; padding: 8px 16px; border-radius: 999px; color: var(--needs); animation: rise .2s var(--ease); }
 
-  #drawer { position: fixed; right: var(--gap); top: var(--gap); bottom: 44px; width: 380px; display: flex; flex-direction: column; z-index: 5; overflow: hidden; animation: slide .2s var(--ease); }
+  #drawer { position: fixed; right: var(--gap); top: var(--gap); bottom: var(--gap); width: 380px; display: flex; flex-direction: column; z-index: 5; overflow: hidden; animation: slide .2s var(--ease); }
   #drawer h4 { margin: 0; padding: 12px 10px 8px 16px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); display: flex; align-items: center; }
   #drawer h4 span { flex: 1; }
   #drawer .list { flex: 1; overflow-y: auto; min-height: 0; user-select: text; padding: 0 8px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
@@ -141,6 +157,7 @@
   dialog menu button { height: 32px; padding: 0 18px; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.985); } }
   @keyframes slide { from { opacity: 0; transform: translateX(14px); } }
+  @keyframes flip { from { opacity: .15; transform: scale(.82); } }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -148,7 +165,16 @@
 <aside id="side" class="glass">
   <div id="brand">MoonwakeDock<small>agents on this machine</small></div>
   <div id="tree"></div>
-  <button id="addSpace" title="Add a workspace">+ Workspace</button>
+  <div id="lower">
+    <button id="needs" hidden></button>
+    <div id="usage"></div>
+  </div>
+  <div id="foot">
+    <button id="addSpace" title="Add a workspace">+ Workspace</button>
+    <button class="icon" id="lookButton" title="Appearance: backdrop and accent colour"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
+    <button class="icon" id="sentButton" title="Sent: what you sent and whether it arrived (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 8l12-6-4 12-2.5-5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
+    <button class="icon" id="inboxButton" title="Inbox: messages from agents to you (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5a2.5 2.5 0 0 0 5 0H14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
+  </div>
 </aside>
 <main>
   <div id="tabs" class="glass"><div id="tabList"></div><button id="split" title="Two terminals side by side (Alt+\)">Split</button></div>
@@ -169,13 +195,7 @@
     <button id="go" class="primary">Send</button>
   </form>
 </main>
-<footer id="status">
-  <div id="usage"></div>
-  <span id="note"></span>
-  <button id="lookButton" title="Backdrop and accent colour">Appearance</button>
-  <button id="sentButton" title="What you sent and whether it arrived (Alt+I)">Sent</button>
-  <button id="inboxButton" title="Messages from agents to you (Alt+I)">Inbox</button>
-</footer>
+<div id="note" class="glass" hidden></div>
 <aside id="drawer" class="glass" hidden>
   <h4><span>Inbox</span><button class="x" id="drawerClose" title="Close (Esc)">×</button></h4>
   <div class="list" id="inboxList"></div>
@@ -240,7 +260,7 @@ const saved = JSON.parse(localStorage.getItem("dockLayout") || "{}");
 let sessions = [], spaces = [], tools = [], sent = [];
 let tabs = saved.tabs || [], panes = saved.panes || [null, null], split = !!saved.split, focus = 0;
 let inbox = JSON.parse(localStorage.getItem("dockInbox") || "[]"), inboxSeen = Number(localStorage.getItem("dockInboxSeen") || 0);
-const open = new Map();
+const open = new Map(), lastState = new Map();
 let drawn = "";
 const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
 const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920;
@@ -260,7 +280,7 @@ async function api(path, body) {
   if (!reply.ok) throw new Error(data.error || reply.statusText);
   return data;
 }
-const note = (text) => { $("note").textContent = text || ""; if (text) setTimeout(() => $("note").textContent === text && note(""), 6000); };
+const note = (text) => { $("note").textContent = text || ""; $("note").hidden = !text; if (text) setTimeout(() => $("note").textContent === text && note(""), 6000); };
 const guard = (work) => (...args) => Promise.resolve(work(...args)).catch((error) => note(error.message));
 const node = (tag, className, text) => { const made = document.createElement(tag); if (className) made.className = className; if (text != null) made.textContent = text; return made; };
 const byId = (id) => sessions.find((one) => one.sessionId === id);
@@ -390,7 +410,7 @@ function refit() {
   }
 }
 
-function bars() {
+function bars(animate) {
   document.querySelectorAll(".pane").forEach((pane, index) => {
     pane.classList.toggle("focus", index === focus);
     const bar = pane.querySelector(".bar"), session = byId(panes[index]);
@@ -403,12 +423,13 @@ function bars() {
     end.onclick = guard(() => endSession(session));
     bar.append(node("span", "dot " + state), node("b", "", session.name), node("span", "model", modelOf(session)), node("span", "fact", session.accountName || "default login"),
       Object.assign(node("span", "folder", session.workingFolder), { title: session.workingFolder }),
-      node("span", "fact" + context_class, context == null ? "context n/a" : `context ${Math.round(context)}%`), node("span", "state " + state, STATE_TEXT[state]));
+      node("span", "fact" + context_class, context == null ? "context n/a" : `context ${Math.round(context)}%`), node("span", "state " + state + (animate && changed(session) ? " flip" : ""), STATE_TEXT[state]));
     if (open.get(session.sessionId)?.selected) bar.append(node("span", "hint", "prompt selected: Backspace clears it"));
     bar.append(end);
   });
 }
 
+const changed = (session) => lastState.has(session.sessionId) && lastState.get(session.sessionId) !== stateOf(session);
 function chrome() {
   const tree = $("tree");
   tree.replaceChildren();
@@ -425,7 +446,7 @@ function chrome() {
       const row = node("div", "row" + (panes.includes(session.sessionId) ? " open" : "")), end = node("button", "x", "×");
       end.title = "End this session";
       end.onclick = guard((event) => { event.stopPropagation(); return endSession(session); });
-      row.append(node("span", "dot " + stateOf(session)), node("span", "name", session.name), node("span", "model", shortModel(session)), end);
+      row.append(node("span", "dot " + stateOf(session) + (changed(session) ? " flip" : "")), node("span", "name", session.name), node("span", "model", shortModel(session)), end);
       row.title = `${session.name} · ${modelOf(session)} · ${STATE_TEXT[stateOf(session)]}\n${session.workingFolder}`;
       row.onclick = () => show(session.sessionId);
       tree.append(row);
@@ -441,11 +462,16 @@ function chrome() {
     tab.title = `Alt+${index + 1}`;
     close.title = "Close the tab (the session keeps running)";
     close.onclick = (event) => { event.stopPropagation(); closeTab(id); };
-    tab.append(node("span", "dot " + stateOf(session)), node("span", "", session.name), node("span", "model", shortModel(session)), close);
+    tab.append(node("span", "dot " + stateOf(session) + (changed(session) ? " flip" : "")), node("span", "", session.name), node("span", "model", shortModel(session)), close);
     tab.onclick = () => show(id);
     list.append(tab);
   });
-  bars();
+  bars(true);
+  for (const session of sessions) lastState.set(session.sessionId, stateOf(session));
+  const asking = live.filter((one) => one.needsUser), flag = $("needs");
+  flag.hidden = !asking.length;
+  flag.textContent = asking.length === 1 ? `${asking[0].name} needs you` : `${asking.length} sessions need you`;
+  flag.onclick = () => show(asking[0].sessionId);
   const to = $("to"), wanted = to.value, options = [new Option(`Focused: ${byId(panes[focus])?.name || "none"}`, ""), ...live.map((one) => new Option(`${one.name} (${one.workspaceName || "?"})`, one.sessionId))];
   to.replaceChildren(...options);
   to.value = live.some((one) => one.sessionId === wanted) ? wanted : "";
@@ -517,18 +543,20 @@ function usageStrip(report) {
     const name = sessions.find((session) => session.sessionId === one.sessionId)?.accountName || "default login";
     if (!groups.has(name) || groups.get(name).observedAt < one.usage.observedAt) groups.set(name, one.usage);
   }
-  const part = (label, window) => {
-    const used = window?.used_percentage, span = node("span", used >= 90 ? "full" : used >= 70 ? "hot" : "", used == null ? `${label} n/a` : `${label} ${Math.round(used)}%`);
-    if (window?.resets_at) span.title = `resets ${new Date(window.resets_at * 1000).toLocaleString()}`;
-    return span;
+  const meter = (label, window) => {
+    const used = window?.used_percentage, row = node("div", "meter" + (used >= 90 ? " full" : used >= 70 ? " hot" : "")), track = node("span", "track"), fill = node("i");
+    fill.style.width = `${Math.min(used ?? 0, 100)}%`;
+    track.append(fill);
+    row.append(node("span", "", label), track, node("span", "num", used == null ? "n/a" : `${Math.round(used)}%`));
+    if (window?.resets_at) row.title = `resets ${new Date(window.resets_at * 1000).toLocaleString()}`;
+    return row;
   };
-  const strip = $("usage");
-  strip.replaceChildren(...[...groups].map(([name, usage]) => {
-    const item = node("span");
-    item.append(node("b", "", name), " ", part("5h", usage.rate_limits?.five_hour), " · ", part("week", usage.rate_limits?.seven_day));
-    return item;
+  $("usage").replaceChildren(...[...groups].map(([name, usage]) => {
+    const card = node("div", "acct");
+    card.append(node("b", "", name), meter("5h", usage.rate_limits?.five_hour), meter("week", usage.rate_limits?.seven_day));
+    return card;
   }));
-  if (!groups.size) strip.textContent = "usage: no agent has reported yet";
+  if (!groups.size) $("usage").textContent = "Usage shows here once an agent reports it.";
 }
 
 function stateName(delivery) { return typeof delivery.state === "string" ? delivery.state : Object.keys(delivery.state)[0]; }
@@ -545,9 +573,8 @@ function drawer() {
   $("sentList").replaceChildren(...sent.slice().reverse().slice(0, 50).map((one) => item(`to ${byId(one.to)?.name || one.to.slice(0, 8)} · ${one.kind.toLowerCase()}`, one.created, one.text, stateName(one), one.state.Failed)));
   if (!sent.length) $("sentList").append(node("div", "none", "Nothing sent yet."));
   const unseen = inbox.filter((one) => one.created > inboxSeen).length, waiting = sent.filter((one) => stateName(one) === "Waiting").length;
-  $("inboxButton").textContent = unseen ? `Inbox (${unseen})` : "Inbox";
-  $("inboxButton").className = unseen ? "new" : "";
-  $("sentButton").textContent = waiting ? `Sent (${waiting} waiting)` : "Sent";
+  $("inboxButton").lastElementChild.textContent = unseen || "";
+  $("sentButton").lastElementChild.textContent = waiting || "";
 }
 function toggleDrawer(force) {
   const box = $("drawer");
