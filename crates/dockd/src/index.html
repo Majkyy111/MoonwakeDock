@@ -28,7 +28,7 @@
     radial-gradient(40vmax 30vmax at 94% 80%, rgba(236,143,177,.2), transparent 70%),
     linear-gradient(180deg, #09090b 0%, #1a1b21 37%, #4e515c 51.6%, #121317 52.4%, #09090b 100%); }
   html[data-backdrop=image] body::before { background: linear-gradient(rgba(0,0,0,.45), rgba(0,0,0,.45)), var(--backdrop-image) center / cover; }
-  body { background: none; display: grid; grid-template: "side main" 1fr / 256px 1fr; gap: var(--gap); padding: var(--gap); }
+  body { background: none; display: grid; grid-template: "side main" 1fr / clamp(256px, 15vw, 330px) 1fr; gap: var(--gap); padding: var(--gap); }
   .glass { background: var(--glass); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge); border-radius: var(--panel); }
   button, select, input, textarea { font: inherit; color: var(--text); }
   button { background: var(--fill); border: 0; border-radius: 999px; padding: 4px 12px; cursor: pointer; box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px var(--line); transition: background var(--fast), color var(--fast), transform var(--fast), box-shadow var(--fast); }
@@ -85,6 +85,21 @@
   .icon i { position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #111114; font: 700 10px/16px "Segoe UI", sans-serif; }
   .icon i:empty { display: none; }
   .flip { animation: flip .32s var(--ease); }
+  #where { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 6px; }
+  #where button { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 10px; font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #where button.on { color: var(--text); background: var(--fill-2); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+  .where { flex: none; font-size: 11px; font-weight: 600; color: var(--text-2); background: var(--fill-2); border-radius: 7px; padding: 1px 7px; }
+  .fold { display: block; margin: 2px 6px 2px 10px; padding: 3px 9px; font-size: 11.5px; color: var(--text-3); background: none; box-shadow: none; }
+  .fold::before { content: "\203A"; display: inline-block; margin-right: 6px; transition: transform var(--fast); }
+  .fold.on::before { transform: rotate(90deg); }
+  .fold:hover { color: var(--text); background: var(--fill); }
+  .row.ended .name { color: var(--text-3); font-weight: 450; }
+  .row.ended .model { color: var(--text-3); background: none; box-shadow: none; font-family: inherit; }
+  .dot.ended { background: none; box-shadow: inset 0 0 0 1.5px var(--text-3); }
+  .bar .state.ended { background: var(--fill); color: var(--text-2); }
+  .bar button.primary { flex: none; height: 24px; padding: 0 12px; }
+  #tree .card { margin: 8px 4px; font-size: 12.5px; }
+  button:disabled { opacity: .45; cursor: default; }
 
   main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--gap); }
   #tabs { display: flex; align-items: center; gap: 6px; padding: 5px; min-height: 40px; border-radius: 14px; }
@@ -94,19 +109,23 @@
   .tab.shown { background: var(--fill-2); color: var(--text); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
   .tab.focus { box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
   .tab .model { font-size: 10.5px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .tab .label { flex: 0 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
+  .tab .label { flex: 0 100 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
   .tab .x, .tab .dot { flex: none; }
   #split { height: 30px; color: var(--text-2); }
   #split.on { color: #111114; background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); font-weight: 650; }
   #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: var(--gap); }
   #panes.two { grid-template-columns: 1fr 1fr; }
-  .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--panel); background: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 30px 60px -30px #000; transition: box-shadow var(--fast); }
+  .pane { container-type: inline-size; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--panel); background: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 30px 60px -30px #000; transition: box-shadow var(--fast); }
   #panes.two .pane .bar, #panes.two .pane .host { transition: opacity var(--fast); }
   #panes.two .pane:not(.focus) .bar > :not(.needs) { opacity: .62; transition: opacity var(--fast); }
   #panes.two .pane:not(.focus) .host { opacity: .7; }
   #panes.two .pane.focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent), 0 30px 60px -28px #000; }
   .bar { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; min-height: 36px; white-space: nowrap; background: linear-gradient(rgba(255,255,255,.085), rgba(255,255,255,.035)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 -1px 0 var(--line); }
-  .bar b { font-size: 13.5px; font-weight: 650; flex: none; letter-spacing: -.01em; }
+  .bar b { font-size: 13.5px; font-weight: 650; flex: 0 1 auto; min-width: 48px; max-width: 38%; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.01em; }
+  @container (max-width: 620px) { .bar .fact { display: none; } }
+  @container (max-width: 470px) { .bar .folder { visibility: hidden; } .bar .where { display: none; } }
+  .bar .model.short { display: none; }
+  @container (max-width: 470px) { .bar .model.full { display: none; } .bar .model.short { display: inline; } }
   .bar .model { font-size: 13px; font-weight: 700; padding: 2px 10px; color: color-mix(in srgb, var(--accent) 30%, #fff); background: color-mix(in srgb, var(--accent) 26%, transparent); }
   .bar .fact { color: var(--text-3); font-size: 12px; flex: none; }
   .bar .folder { color: var(--text-3); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; font: 12px var(--mono); }
@@ -134,7 +153,7 @@
   #send select { height: 32px; max-width: 210px; }
   #send button { height: 32px; padding: 0 18px; }
 
-  #note { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 8; padding: 8px 16px; border-radius: 999px; color: var(--needs); animation: rise .2s var(--ease); }
+  #note { position: fixed; inset: auto auto 72px 50%; margin: 0; border: 0; transform: translateX(-50%); z-index: 8; padding: 8px 16px; border-radius: 999px; color: var(--needs); animation: rise .2s var(--ease); }
 
   #drawer { position: fixed; right: var(--gap); top: var(--gap); bottom: var(--gap); width: 380px; display: flex; flex-direction: column; z-index: 5; overflow: hidden; animation: slide .2s var(--ease); }
   #drawer h4 { margin: 0; padding: 12px 10px 8px 16px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); display: flex; align-items: center; }
@@ -161,11 +180,35 @@
   dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 4px 0 0; padding: 0; }
   dialog menu button { height: 32px; padding: 0 18px; }
   dialog p { margin: 0 0 6px; }
-  dialog ul { margin: 0 0 10px; padding-left: 18px; max-height: 190px; overflow-y: auto; color: var(--text-2); font-size: 12.5px; user-select: text; }
   dialog .quiet { color: var(--text-3); }
-  dialog .done { color: var(--ok); font-weight: 650; }
-  dialog .caution { margin: 10px 0 14px; padding: 8px 11px; border-radius: var(--control); color: var(--busy); background: color-mix(in srgb, var(--busy) 12%, transparent); font-size: 12.5px; }
-  dialog .wide { height: 32px; justify-self: start; }
+  #settings { width: min(900px, 94vw); height: min(640px, 90vh); padding: 0; overflow: hidden; }
+  .sets { display: grid; grid-template-columns: 190px 1fr; height: 100%; }
+  #setNav { display: grid; align-content: start; gap: 2px; padding: 18px 10px; background: rgba(0,0,0,.26); box-shadow: inset -1px 0 0 var(--line); }
+  #setNav b { padding: 0 10px 10px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); }
+  #setNav button { text-align: left; background: none; box-shadow: none; border-radius: var(--control); padding: 7px 10px; color: var(--text-2); }
+  #setNav button:hover { background: var(--fill); }
+  #setNav button.on { background: var(--fill-2); color: var(--text); box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
+  #setBody { padding: 20px 24px; overflow-y: auto; min-width: 0; user-select: text; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  #setBody > p { color: var(--text-2); }
+  #setClose { position: absolute; top: 12px; right: 12px; }
+  .rows { display: grid; gap: 6px; margin: 0 0 14px; }
+  .line { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 8px 8px 12px; border-radius: var(--control); background: rgba(0,0,0,.28); box-shadow: inset 0 0 0 1px var(--line); }
+  .line b { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .line .detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
+  .line .path { font-family: var(--mono); direction: rtl; text-align: left; }
+  .line button { flex: none; }
+  .adder { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
+  .adder input { flex: 1; min-width: 150px; }
+  .adder button { height: 30px; }
+  .bad { color: var(--alarm); min-height: 1.3em; margin: 6px 0 0; }
+  .card { display: grid; gap: 8px; justify-items: start; padding: 14px; border-radius: var(--control); background: rgba(0,0,0,.24); box-shadow: inset 0 0 0 1px var(--line); color: var(--text-2); }
+  .switch { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; color: var(--text); font-size: 13px; cursor: pointer; }
+  .switch input { appearance: none; position: relative; flex: none; width: 38px; height: 22px; padding: 0; border-radius: 999px; background: rgba(255,255,255,.14); cursor: pointer; }
+  .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform var(--fast); }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked::after { transform: translateX(16px); }
+  #editor { margin-top: 4px; }
+  #editor textarea { width: 100%; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.985); } }
   @keyframes slide { from { opacity: 0; transform: translateX(14px); } }
   @keyframes flip { from { opacity: .15; transform: scale(.82); } }
@@ -174,15 +217,16 @@
 </head>
 <body>
 <aside id="side" class="glass">
-  <div id="brand">MoonwakeDock<small>agents on this machine</small></div>
-  <div id="tree"></div>
+  <div id="brand">MoonwakeDock<small id="placeName">agents on this PC</small></div>
+  <div id="where" hidden></div>
+  <div id="tree"><div class="none">Loading...</div></div>
   <div id="lower">
     <button id="needs" hidden></button>
     <div id="usage"></div>
   </div>
   <div id="foot">
     <button id="addSpace" title="Add a workspace">+ Workspace</button>
-    <button class="icon" id="lookButton" title="Settings: backdrop, accent colour, import from Agent Harbor"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
+    <button class="icon" id="lookButton" title="Settings: appearance, accounts, skills, MCP servers, Discord, machines"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
     <button class="icon" id="sentButton" title="Sent: what you sent and whether it arrived (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 8l12-6-4 12-2.5-5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
     <button class="icon" id="inboxButton" title="Inbox: messages from agents to you (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5a2.5 2.5 0 0 0 5 0H14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
   </div>
@@ -202,11 +246,11 @@
       <option value="message:when-idle">Message when idle</option>
       <option value="message:inbox">Message to its inbox</option>
     </select>
-    <textarea id="text" placeholder="Prompt or message. Enter sends, Shift+Enter adds a line."></textarea>
+    <textarea id="text" placeholder="Prompt or message (Enter sends)" title="Enter sends, Shift+Enter adds a line"></textarea>
     <button id="go" class="primary">Send</button>
   </form>
 </main>
-<div id="note" class="glass" hidden></div>
+<div id="note" class="glass" popover="manual"></div>
 <aside id="drawer" class="glass" hidden>
   <h4><span>Inbox</span><button class="x" id="drawerClose" title="Close (Esc)">×</button></h4>
   <div class="list" id="inboxList"></div>
@@ -222,7 +266,7 @@
       <input id="model" list="models" placeholder="default" autocomplete="off">
       <datalist id="models"></datalist>
     </label>
-    <label id="accountPart">Account
+    <label>Account
       <select id="account"></select>
     </label>
     <label>Extra system prompt
@@ -235,34 +279,29 @@
     </menu>
   </form>
 </dialog>
-<dialog id="look">
-  <form method="dialog">
-    <h3>Settings</h3>
-    <label>Backdrop
-      <select id="backdrop"><option value="black">Black</option><option value="gradient">Dark gradient</option><option value="image">Custom image</option></select>
-    </label>
-    <label id="imagePart">Image file <input id="backdropFile" type="file" accept="image/*"></label>
-    <label>Accent colour <input id="accent" type="color"></label>
-    <label>Agent Harbor <button type="button" class="wide" id="importButton">Import accounts, skills and MCP servers</button></label>
-    <menu><button value="done" class="primary">Done</button></menu>
-  </form>
+<dialog id="settings">
+  <div class="sets">
+    <nav id="setNav"></nav>
+    <section id="setBody"></section>
+  </div>
+  <button class="x" id="setClose" title="Close (Esc)">&times;</button>
 </dialog>
-<dialog id="import">
+<dialog id="ask">
   <form method="dialog">
-    <h3>Import from Agent Harbor</h3>
-    <div id="importBody"></div>
-    <p class="caution">Accounts share the same Claude profile as Agent Harbor: do not run the same account in both apps at once.</p>
+    <h3 id="askTitle"></h3>
+    <p id="askText"></p>
+    <label id="askField"><input id="askInput" autocomplete="off"></label>
     <menu>
-      <button value="close" formnovalidate>Close</button>
-      <button type="button" id="importGo" class="primary">Import</button>
+      <button value="no" formnovalidate>Cancel</button>
+      <button value="yes" class="primary" id="askYes"></button>
     </menu>
   </form>
 </dialog>
 <dialog id="space">
   <form method="dialog">
-    <h3>New workspace</h3>
+    <h3 id="spaceTitle">New workspace</h3>
+    <label>Folder <span class="adder"><input id="spaceFolder" required autocomplete="off" placeholder="D:\Projects\something"></span></label>
     <label>Name <input id="spaceName" required autocomplete="off"></label>
-    <label>Folder <input id="spaceFolder" required autocomplete="off" placeholder="D:\Projects\something"></label>
     <menu>
       <button value="cancel" formnovalidate>Cancel</button>
       <button value="add" class="primary">Add</button>
@@ -276,18 +315,49 @@
 const $ = (id) => document.getElementById(id);
 const CLEAR_KEYS = ["\x0b", "\x15"], CLEAR_ROUNDS = 30, CLEAR_GAP_MS = 6;
 const BLANK = "<b>No terminal here yet</b><p>Pick a session on the left or a tab above.</p><p><kbd>Alt+N</kbd> new session <kbd>Alt+1..9</kbd> tabs <kbd>Alt+\\</kbd> split</p><p><kbd>Alt+P</kbd> prompt bar <kbd>Alt+I</kbd> inbox <kbd>Alt+W</kbd> close tab</p>";
-const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you" };
-let token = new URLSearchParams(location.search).get("token") || localStorage.getItem("dockToken") || prompt("MoonwakeDock token");
+const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you", ended: "ended" };
+const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
+const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920, LOCAL = "", ANSWER_MS = 8000, RETRY_OFFLINE_MS = 10000, ENDED_SHOWN = 40;
+const MASK = "••••••", SECRET_PARTS = ["env", "headers"];
+const token = new URLSearchParams(location.search).get("token") || localStorage.getItem("dockToken") || prompt("MoonwakeDock token");
 localStorage.setItem("dockToken", token);
+const blank = (id, name, url, key) => ({ id, name, url, token: key, online: id === LOCAL, checked: 0, sessions: [], spaces: [], tools: [], usage: null, sent: [] });
+const machines = new Map([[LOCAL, blank(LOCAL, "This PC", "", token)]]);
+let here = localStorage.getItem("dockMachine") || LOCAL;
+const at = () => machines.get(here) || machines.get(LOCAL);
 const saved = JSON.parse(localStorage.getItem("dockLayout") || "{}");
-let sessions = [], spaces = [], tools = [], sent = [];
 let tabs = saved.tabs || [], panes = saved.panes || [null, null], split = !!saved.split, focus = 0;
 let inbox = JSON.parse(localStorage.getItem("dockInbox") || "[]"), inboxSeen = Number(localStorage.getItem("dockInboxSeen") || 0);
-const open = new Map(), lastState = new Map();
+const open = new Map(), lastState = new Map(), unfolded = new Set();
 let drawn = "", renaming = null;
-const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
-const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920;
 let look = JSON.parse(localStorage.getItem("dockLook") || "{}");
+
+const node = (tag, className, text) => { const made = document.createElement(tag); if (className) made.className = className; if (text != null) made.textContent = text; return made; };
+const button = (label, run, className = "") => Object.assign(node("button", className, label), { type: "button", onclick: run });
+const note = (text) => {
+  const box = $("note");
+  if (box.matches(":popover-open")) box.hidePopover();
+  box.textContent = text || "";
+  if (!text) return;
+  box.showPopover();
+  setTimeout(() => box.textContent === text && note(""), 6000);
+};
+function ask(title, { text = "", value = null, yes = "OK" } = {}) {
+  return new Promise((done) => {
+    const box = $("ask"), input = $("askInput");
+    $("askTitle").textContent = title;
+    $("askText").textContent = text;
+    $("askText").hidden = !text;
+    $("askField").hidden = value === null;
+    $("askYes").textContent = yes;
+    input.value = value ?? "";
+    box.returnValue = "";
+    box.onclose = () => done(box.returnValue !== "yes" ? null : value === null ? true : input.value.trim());
+    box.showModal();
+    if (value !== null) input.select();
+  });
+}
+const guard = (work) => (...args) => Promise.resolve(work(...args)).catch((error) => note(error.message));
 function applyLook() {
   document.documentElement.dataset.backdrop = look.backdrop === "image" && !look.image ? "black" : look.backdrop || "black";
   document.documentElement.style.setProperty("--accent", look.accent || DEFAULT_ACCENT);
@@ -296,22 +366,27 @@ function applyLook() {
 }
 applyLook();
 
-async function api(path, body) {
-  const reply = await fetch(path, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
-  if (reply.status === 401) { localStorage.removeItem("dockToken"); throw new Error("wrong token"); }
-  const data = await reply.json();
+async function api(path, body, machine = at(), patient = false) {
+  let reply;
+  try {
+    reply = await fetch(machine.url + path, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + machine.token, "Content-Type": "application/json" },
+      body: body && JSON.stringify(body), signal: patient ? undefined : AbortSignal.timeout(ANSWER_MS) });
+  } catch { throw new Error(`${machine.name} does not answer`); }
+  if (reply.status === 401) throw new Error(`${machine.name}: wrong token`);
+  const data = await reply.json().catch(() => ({}));
   if (!reply.ok) throw new Error(data.error || reply.statusText);
   return data;
 }
-const note = (text) => { $("note").textContent = text || ""; $("note").hidden = !text; if (text) setTimeout(() => $("note").textContent === text && note(""), 6000); };
-const guard = (work) => (...args) => Promise.resolve(work(...args)).catch((error) => note(error.message));
-const node = (tag, className, text) => { const made = document.createElement(tag); if (className) made.className = className; if (text != null) made.textContent = text; return made; };
-const byId = (id) => sessions.find((one) => one.sessionId === id);
-const stateOf = (session) => (session.needsUser ? "needs" : session.status);
+const everyone = () => [...machines.values()].flatMap((machine) => machine.sessions);
+const byId = (id) => everyone().find((one) => one.sessionId === id);
+const homeOf = (session) => machines.get(session.machine) || machines.get(LOCAL);
+const stateOf = (session) => (!session.live ? "ended" : session.needsUser ? "needs" : session.status);
 const modelOf = (session) => session.model || session.agentId;
 const shortModel = (session) => modelOf(session).replace(/^claude-/, "");
 const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const day = (seconds) => new Date(seconds * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
 const remember = () => localStorage.setItem("dockLayout", JSON.stringify({ tabs, panes, split }));
+const changed = (session) => lastState.has(session.sessionId) && lastState.get(session.sessionId) !== stateOf(session);
 
 function copy(term) {
   const text = term.getSelection();
@@ -339,15 +414,27 @@ function attach(id) {
     painter.onContextLoss(() => painter.dispose());
     term.loadAddon(painter);
   } catch { note("Fast terminal drawing is unavailable; using the slower one"); }
-  const one = { id, el, term, fit, socket: null, selected: false };
+  const one = { id, el, term, fit, socket: null, selected: false, live: null };
   const send = (text) => one.socket?.readyState === 1 && one.socket.send(new TextEncoder().encode(text));
   const select = (on) => { if (one.selected !== on) { one.selected = on; bars(); } };
   const clear = async () => {
     if (byId(id)?.agentId === "shell") return send("\x1b");
     for (let round = 0; round < CLEAR_ROUNDS; round++) for (const key of CLEAR_KEYS) { send(key); await new Promise((done) => setTimeout(done, CLEAR_GAP_MS)); }
   };
+  const replay = async (machine) => {
+    term.reset();
+    try {
+      const reply = await fetch(`${machine.url}/v1/terminal/history?id=${id}`, { headers: { Authorization: "Bearer " + machine.token }, signal: AbortSignal.timeout(ANSWER_MS) });
+      if (!reply.ok) throw new Error("No stored output for this session.");
+      term.write(new Uint8Array(await reply.arrayBuffer()));
+    } catch (error) { term.write(`\x1b[2m${error.message}\x1b[0m`); }
+  };
   one.connect = () => {
-    const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/v1/terminal/ws?id=${id}&token=${encodeURIComponent(token)}`);
+    const session = byId(id), machine = homeOf(session);
+    one.live = session.live;
+    if (!session.live) return replay(machine);
+    const base = machine.url ? machine.url.replace(/^http/, "ws") : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
+    const socket = new WebSocket(`${base}/v1/terminal/ws?id=${id}&token=${encodeURIComponent(machine.token)}`);
     socket.binaryType = "arraybuffer";
     socket.onopen = () => { term.reset(); socket.send(JSON.stringify({ cols: term.cols, rows: term.rows })); };
     socket.onmessage = (event) => term.write(new Uint8Array(event.data));
@@ -377,7 +464,7 @@ function attach(id) {
   el.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     if (term.hasSelection()) copy(term);
-    else navigator.clipboard.readText().then((text) => text && term.paste(text)).catch(() => note("Paste was blocked; use Ctrl+V"));
+    else if (one.socket) navigator.clipboard.readText().then((text) => text && term.paste(text)).catch(() => note("Paste was blocked; use Ctrl+V"));
   });
   el.addEventListener("focusin", () => { const pane = panes.indexOf(id); if (pane >= 0 && pane !== focus) { focus = pane; chrome(); } });
   one.connect();
@@ -440,64 +527,78 @@ function rename(session, label) {
     if (renaming !== session.sessionId) return;
     renaming = null;
     const name = input.value.trim();
-    if (save && name && name !== session.name) await api("/v1/sessions/rename", { sessionId: session.sessionId, name });
-    drawn = "";
-    bars();
-    await refresh();
+    try { if (save && name && name !== session.name) await api("/v1/sessions/rename", { sessionId: session.sessionId, name }, homeOf(session)); } finally { drawn = ""; bars(); await refresh(); }
   });
   input.onkeydown = (event) => { event.stopPropagation(); if (event.key === "Enter") finish(true); if (event.key === "Escape") finish(false); };
   input.onblur = () => finish(true);
+  input.ondblclick = (event) => event.stopPropagation();
   label.replaceWith(input);
   input.select();
 }
 
 function bars(animate) {
   document.querySelectorAll(".pane").forEach((pane, index) => {
+    const session = byId(panes[index]);
     pane.classList.toggle("focus", index === focus);
-    pane.classList.toggle("asks", !!byId(panes[index])?.needsUser);
+    pane.classList.toggle("asks", !!session?.live && !!session.needsUser);
     if (renaming && renaming === panes[index]) return;
-    const bar = pane.querySelector(".bar"), session = byId(panes[index]);
+    const bar = pane.querySelector(".bar");
     bar.replaceChildren();
     if (!session) return;
-    const state = stateOf(session), context = session.usage?.context?.used_percentage;
-    const context_class = context >= 85 ? " full" : context >= 60 ? " hot" : "";
-    const end = node("button", "x", "×");
-    end.title = "End this session";
-    end.onclick = guard(() => endSession(session));
-    const label = Object.assign(node("b", "", session.name), { title: "Double-click to rename" });
-    label.ondblclick = () => rename(session, label);
-    bar.append(node("span", "dot " + state), label, node("span", "model", modelOf(session)), node("span", "fact", session.accountName || "default login"),
-      Object.assign(node("span", "folder", session.workingFolder), { title: session.workingFolder }),
-      node("span", "fact" + context_class, context == null ? "context n/a" : `context ${Math.round(context)}%`), node("span", "state " + state + (animate && changed(session) ? " flip" : ""), STATE_TEXT[state]));
+    const state = stateOf(session), context = session.usage?.context?.used_percentage, machine = homeOf(session);
+    const label = Object.assign(node("b", "", session.name), { title: session.live ? "Double-click to rename" : session.name });
+    if (session.live) label.ondblclick = () => rename(session, label);
+    bar.append(node("span", "dot " + state), label, node("span", "model full", modelOf(session)), node("span", "model short", shortModel(session)));
+    if (machine.id !== LOCAL) bar.append(node("span", "where", machine.name));
+    bar.append(node("span", "fact", session.accountName || "default login"), Object.assign(node("span", "folder", session.workingFolder), { title: session.workingFolder }));
+    if (session.live) bar.append(node("span", "fact" + (context >= 85 ? " full" : context >= 60 ? " hot" : ""), context == null ? "context n/a" : `context ${Math.round(context)}%`));
+    bar.append(node("span", "state " + state + (animate && changed(session) ? " flip" : ""), session.live ? STATE_TEXT[state] : `ended ${session.endedAt ? clock(session.endedAt) : ""}`));
     if (open.get(session.sessionId)?.selected) bar.append(node("span", "hint", "prompt selected: Backspace clears it"));
-    bar.append(end);
+    if (!session.live) bar.append(button("Resume", guard(() => resume(session)), "primary"));
+    bar.append(Object.assign(button("×", guard(() => endSession(session)), "x"), { title: session.live ? "End this session" : "Delete this session and its history" }));
   });
 }
 
-const changed = (session) => lastState.has(session.sessionId) && lastState.get(session.sessionId) !== stateOf(session);
+function sessionRow(session) {
+  const state = stateOf(session), row = node("div", "row" + (panes.includes(session.sessionId) ? " open" : "") + (session.live ? "" : " ended"));
+  const end = Object.assign(button("×", guard((event) => { event.stopPropagation(); return endSession(session); }), "x"), { title: session.live ? "End this session" : "Delete this session and its history" });
+  row.append(node("span", "dot " + state + (changed(session) ? " flip" : "")), node("span", "name", session.name), node("span", "model", session.live ? shortModel(session) : day(session.endedAt || session.createdAt)), end);
+  row.title = `${session.name} · ${modelOf(session)} · ${STATE_TEXT[state]}\n${session.workingFolder}`;
+  row.tabIndex = 0;
+  row.onclick = () => show(session.sessionId);
+  row.onkeydown = (event) => { if (event.key === "Enter") show(session.sessionId); };
+  return row;
+}
+
 function chrome() {
-  const tree = $("tree");
+  const machine = at(), tree = $("tree"), where = $("where");
+  where.hidden = machines.size < 2;
+  where.replaceChildren(...[...machines.values()].map((one) => {
+    const pick = button("", () => { here = one.id; localStorage.setItem("dockMachine", here); drawn = ""; chrome(); mail(); }, one.id === here ? "on" : "");
+    pick.append(node("span", "dot " + (one.online ? "waiting" : "")), one.name);
+    pick.title = one.online ? one.url || "this computer" : `${one.name} does not answer`;
+    return pick;
+  }));
+  $("placeName").textContent = machine.id === LOCAL ? "agents on this PC" : `agents on ${machine.name}`;
+  $("addSpace").disabled = !machine.online;
   tree.replaceChildren();
-  const live = sessions.filter((one) => one.live);
-  for (const space of spaces) {
-    const head = node("div", "space"), add = node("button", "x", "+");
-    head.append(Object.assign(node("span", "", space.name), { title: space.folder }), add);
-    add.title = `New session in ${space.name}`;
-    add.onclick = (event) => launchMenu(space.id, event.currentTarget);
-    tree.append(head);
-    const mine = live.filter((one) => one.workspaceId === space.id);
-    if (!mine.length) tree.append(node("div", "none", "no sessions"));
-    for (const session of mine) {
-      const row = node("div", "row" + (panes.includes(session.sessionId) ? " open" : "")), end = node("button", "x", "×");
-      end.title = "End this session";
-      end.onclick = guard((event) => { event.stopPropagation(); return endSession(session); });
-      row.append(node("span", "dot " + stateOf(session) + (changed(session) ? " flip" : "")), node("span", "name", session.name), node("span", "model", shortModel(session)), end);
-      row.title = `${session.name} · ${modelOf(session)} · ${STATE_TEXT[stateOf(session)]}\n${session.workingFolder}`;
-      row.onclick = () => show(session.sessionId);
-      tree.append(row);
+  if (!machine.online) tree.append(machine.id === LOCAL ? card("The MoonwakeDock engine on this PC does not answer. It is tried again every few seconds.", "Try now", () => refresh())
+    : card(`${machine.name} does not answer. It is tried again every few seconds.`, "Machines", () => settings("Machines")));
+  for (const space of machine.online ? machine.spaces : []) {
+    const head = node("div", "space"), mine = machine.sessions.filter((one) => one.workspaceId === space.id);
+    const running = mine.filter((one) => one.live), ended = mine.filter((one) => !one.live).sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0));
+    const add = Object.assign(button("+", (event) => launchMenu(space.id, event.currentTarget), "x"), { title: `New session in ${space.name}` });
+    const more = Object.assign(button("⋯", (event) => spaceMenu(space, event.currentTarget), "x"), { title: "Rename or remove this workspace" });
+    head.append(Object.assign(node("span", "", space.name), { title: space.folder }), more, add);
+    tree.append(head, ...running.map(sessionRow));
+    if (!running.length) tree.append(node("div", "none", "No running sessions. Press + to start one."));
+    if (ended.length) {
+      const key = machine.id + space.id, fold = button(`Ended (${ended.length})`, () => { unfolded.has(key) ? unfolded.delete(key) : unfolded.add(key); drawn = ""; chrome(); }, "fold" + (unfolded.has(key) ? " on" : ""));
+      tree.append(fold);
+      if (unfolded.has(key)) tree.append(...ended.slice(0, ENDED_SHOWN).map(sessionRow));
     }
   }
-  if (!spaces.length) tree.append(node("div", "none", "Add a workspace to start."));
+  if (machine.online && !machine.spaces.length) tree.append(card("A workspace is a folder your agents work in. Add one to start a session.", "Add a workspace", () => $("addSpace").click()));
   const list = $("tabList");
   list.replaceChildren();
   tabs.forEach((id, index) => {
@@ -505,42 +606,52 @@ function chrome() {
     if (!session) return;
     const tab = node("button", "tab" + (panes.includes(id) ? " shown" : "") + (panes[focus] === id ? " focus" : "")), close = node("span", "x", "×");
     tab.title = `Alt+${index + 1}`;
-    close.title = "Close the tab (the session keeps running)";
+    close.title = session.live ? "Close the tab (the session keeps running)" : "Close the tab";
     close.onclick = (event) => { event.stopPropagation(); closeTab(id); };
-    tab.append(node("span", "dot " + stateOf(session) + (changed(session) ? " flip" : "")), node("span", "label", session.name), node("span", "model", shortModel(session)), close);
+    tab.append(node("span", "dot " + stateOf(session) + (changed(session) ? " flip" : "")), node("span", "label", session.name), node("span", "model", shortModel(session)));
+    if (session.machine !== LOCAL) tab.append(node("span", "where", homeOf(session).name));
+    tab.append(close);
     tab.onclick = () => show(id);
     list.append(tab);
   });
   bars(true);
-  for (const session of sessions) lastState.set(session.sessionId, stateOf(session));
+  const live = everyone().filter((one) => one.live);
+  for (const session of everyone()) lastState.set(session.sessionId, stateOf(session));
   const asking = live.filter((one) => one.needsUser), flag = $("needs");
   flag.hidden = !asking.length;
   flag.textContent = asking.length === 1 ? `${asking[0].name} needs you` : `${asking.length} sessions need you`;
   flag.onclick = () => show(asking[0].sessionId);
-  const to = $("to"), wanted = to.value, options = [new Option(`Focused: ${byId(panes[focus])?.name || "none"}`, ""), ...live.map((one) => new Option(`${one.name} (${one.workspaceName || "?"})`, one.sessionId))];
-  to.replaceChildren(...options);
+  const to = $("to"), wanted = to.value, focused = byId(panes[focus]);
+  to.replaceChildren(new Option(`Focused: ${focused?.live ? focused.name : "none"}`, ""), ...live.map((one) => new Option(`${one.name} (${[one.workspaceName, one.machine !== LOCAL && homeOf(one).name].filter(Boolean).join(", ")})`, one.sessionId)));
   to.value = live.some((one) => one.sessionId === wanted) ? wanted : "";
+  usageCard();
 }
 
 async function endSession(session) {
-  if (!confirm(`End ${session.name}? Its terminal is closed.`)) return;
-  await api("/v1/sessions/delete", { sessionId: session.sessionId });
+  if (!await ask(session.live ? `End ${session.name}?` : `Delete ${session.name}?`, { text: session.live ? "Its terminal is closed and the session is removed." : "Its stored output is deleted too.", yes: session.live ? "End session" : "Delete" })) return;
+  await api("/v1/sessions/delete", { sessionId: session.sessionId }, homeOf(session));
   closeTab(session.sessionId);
   await refresh();
 }
+async function resume(session) {
+  await api("/v1/sessions/resume", { sessionId: session.sessionId }, homeOf(session));
+  await refresh();
+  show(session.sessionId);
+}
 
-function launchMenu(workspaceId, anchor) {
+function menuAt(anchor, entries) {
   const menu = $("menu"), box = anchor.getBoundingClientRect();
-  menu.replaceChildren(...tools.map((tool) => {
-    const button = node("button", "", `New ${tool.name}`);
-    button.onclick = () => { menu.hidden = true; if (tool.agentId === "shell") start({ agentId: "shell" }, workspaceId); else configure(tool, workspaceId); };
-    return button;
-  }));
-  menu.style.left = Math.min(box.left, innerWidth - 170) + "px";
-  menu.style.top = box.bottom + 2 + "px";
+  menu.replaceChildren(...entries.map(([label, run]) => button(label, () => { menu.hidden = true; run(); })));
+  menu.style.left = Math.min(box.left, innerWidth - 190) + "px";
+  menu.style.top = Math.min(box.bottom + 2, innerHeight - 40 * entries.length - 12) + "px";
   menu.hidden = false;
   menu.firstChild?.focus();
 }
+const launchMenu = (workspaceId, anchor) => menuAt(anchor, at().tools.map((tool) => [`New ${tool.name}`, () => (tool.agentId === "shell" ? start({ agentId: "shell" }, workspaceId) : configure(tool, workspaceId))]));
+const spaceMenu = (space, anchor) => menuAt(anchor, [
+  ["Rename", guard(async () => { const name = await ask("Rename workspace", { value: space.name, yes: "Rename" }); if (name && name !== space.name) { await api("/v1/workspaces/rename", { id: space.id, name }); drawn = ""; await refresh(); } })],
+  ["Remove", guard(async () => { if (await ask(`Remove ${space.name}?`, { text: "Its ended sessions and their stored output are deleted. The folder itself is not touched.", yes: "Remove" })) { await api("/v1/workspaces/delete", { id: space.id }); drawn = ""; await refresh(); } })],
+]);
 
 const start = guard(async (options, workspaceId) => {
   const session = await api("/v1/sessions", { ...options, workspaceId });
@@ -553,10 +664,9 @@ const configure = guard(async (tool, workspaceId) => {
   const last = JSON.parse(localStorage.getItem("dockLaunch:" + tool.agentId) || "{}");
   const accounts = (await api("/v1/accounts")).filter((one) => one.agentId === tool.agentId);
   const account = $("account");
-  account.replaceChildren(new Option("default login", ""), ...accounts.map((one) => new Option(one.name, one.id)));
+  account.replaceChildren(new Option(`default login (${tool.name}'s own sign-in)`, ""), ...accounts.map((one) => new Option(one.name, one.id)));
   account.value = accounts.some((one) => one.id === last.accountId) ? last.accountId : "";
-  $("accountPart").hidden = !accounts.length;
-  $("launchTitle").textContent = `New ${tool.name} in ${spaces.find((one) => one.id === workspaceId)?.name || "workspace"}`;
+  $("launchTitle").textContent = `New ${tool.name} in ${at().spaces.find((one) => one.id === workspaceId)?.name || "workspace"}`;
   $("models").replaceChildren(...(MODELS[tool.agentId] || []).map((name) => new Option("", name)));
   model.value = last.model || "";
   extra.value = last.systemPrompt || "";
@@ -575,17 +685,28 @@ $("promptFile").onchange = async (event) => {
   event.target.value = "";
 };
 
-$("addSpace").onclick = () => { $("spaceName").value = $("spaceFolder").value = ""; $("space").returnValue = ""; $("space").showModal(); };
+function browse(input) {
+  const pick = button("Browse", async () => {
+    pick.disabled = true;
+    try { const { path } = await api("/v1/pick-folder", {}, machines.get(LOCAL), true); if (path) { input.value = path; input.dispatchEvent(new Event("input")); } } catch (error) { note(error.message); }
+    pick.disabled = false;
+  });
+  pick.hidden = at().id !== LOCAL;
+  return pick;
+}
+$("spaceFolder").after(browse($("spaceFolder")));
+$("spaceFolder").oninput = () => { if (!$("spaceName").value.trim()) $("spaceName").value = $("spaceFolder").value.split(/[\\/]/).filter(Boolean).pop() || ""; };
+$("addSpace").onclick = () => { $("spaceName").value = $("spaceFolder").value = ""; $("spaceTitle").textContent = at().id === LOCAL ? "New workspace" : `New workspace on ${at().name}`; $("space").returnValue = ""; $("space").showModal(); };
 $("space").onclose = guard(async () => {
   if ($("space").returnValue !== "add") return;
   await api("/v1/workspaces", { name: $("spaceName").value.trim(), folder: $("spaceFolder").value.trim() });
   await refresh();
 });
 
-function usageStrip(report) {
-  const groups = new Map();
-  for (const one of report.sessions) {
-    const name = sessions.find((session) => session.sessionId === one.sessionId)?.accountName || "default login";
+function usageCard() {
+  const machine = at(), groups = new Map();
+  for (const one of machine.usage?.sessions || []) {
+    const name = machine.sessions.find((session) => session.sessionId === one.sessionId)?.accountName || "default login";
     if (!groups.has(name) || groups.get(name).observedAt < one.usage.observedAt) groups.set(name, one.usage);
   }
   const meter = (label, window) => {
@@ -597,14 +718,14 @@ function usageStrip(report) {
     return row;
   };
   $("usage").replaceChildren(...[...groups].map(([name, usage]) => {
-    const card = node("div", "acct");
-    card.append(node("b", "", name), meter("5h", usage.rate_limits?.five_hour), meter("week", usage.rate_limits?.seven_day));
-    return card;
+    const made = node("div", "acct");
+    made.append(node("b", "", name), meter("5h", usage.rate_limits?.five_hour), meter("week", usage.rate_limits?.seven_day));
+    return made;
   }));
-  if (!groups.size) $("usage").textContent = "Usage shows here once an agent reports it.";
+  if (!groups.size) $("usage").textContent = machine.online ? "Usage shows here once an agent reports it." : "";
 }
 
-function stateName(delivery) { return typeof delivery.state === "string" ? delivery.state : Object.keys(delivery.state)[0]; }
+const stateName = (delivery) => (typeof delivery.state === "string" ? delivery.state : Object.keys(delivery.state)[0]);
 function drawer() {
   const item = (who, when, text, state, reason) => {
     const made = node("div", "item"), meta = node("div", "meta");
@@ -613,13 +734,13 @@ function drawer() {
     made.append(meta, node("div", "text", text));
     return made;
   };
+  const sent = [...machines.values()].flatMap((machine) => machine.sent).sort((a, b) => b.created - a.created);
   $("inboxList").replaceChildren(...inbox.slice().reverse().map((one) => item(one.from, one.created, one.text)));
-  if (!inbox.length) $("inboxList").append(node("div", "none", "Nothing from agents yet."));
-  $("sentList").replaceChildren(...sent.slice().reverse().slice(0, 50).map((one) => item(`to ${byId(one.to)?.name || one.to.slice(0, 8)} · ${one.kind.toLowerCase()}`, one.created, one.text, stateName(one), one.state.Failed)));
-  if (!sent.length) $("sentList").append(node("div", "none", "Nothing sent yet."));
-  const unseen = inbox.filter((one) => one.created > inboxSeen).length, waiting = sent.filter((one) => stateName(one) === "Waiting").length;
-  $("inboxButton").lastElementChild.textContent = unseen || "";
-  $("sentButton").lastElementChild.textContent = waiting || "";
+  if (!inbox.length) $("inboxList").append(node("div", "none", "Nothing from agents yet. An agent writes here when it needs you or has finished."));
+  $("sentList").replaceChildren(...sent.slice(0, 50).map((one) => item(`to ${byId(one.to)?.name || one.to.slice(0, 8)} · ${one.kind.toLowerCase()}`, one.created, one.text, stateName(one), one.state.Failed)));
+  if (!sent.length) $("sentList").append(node("div", "none", "Nothing sent yet. Use the bar under the terminals."));
+  $("inboxButton").lastElementChild.textContent = inbox.filter((one) => one.created > inboxSeen).length || "";
+  $("sentButton").lastElementChild.textContent = sent.filter((one) => stateName(one) === "Waiting").length || "";
 }
 function toggleDrawer(force) {
   const box = $("drawer");
@@ -631,68 +752,213 @@ $("drawerClose").onclick = () => toggleDrawer(false);
 
 $("send").onsubmit = guard(async (event) => {
   event.preventDefault();
-  const text = $("text").value, toSessionId = $("to").value || panes[focus], [kind, mode] = $("how").value.split(":");
+  const text = $("text").value, target = byId($("to").value || panes[focus]), [kind, mode] = $("how").value.split(":");
   if (!text.trim()) return;
-  if (!toSessionId) return note("Pick who gets it");
-  await api(kind === "prompt" ? "/v1/prompt" : "/v1/messages", { toSessionId, text, mode });
+  if (!target?.live) return note("Pick a running session to send to");
+  await api(kind === "prompt" ? "/v1/prompt" : "/v1/messages", { toSessionId: target.sessionId, text, mode }, homeOf(target));
   $("text").value = "";
   grow();
   await mail();
 });
-const grow = () => { const area = $("text"); area.style.height = "28px"; area.style.height = Math.min(area.scrollHeight + 2, 140) + "px"; refit(); };
+const grow = () => { const area = $("text"); area.style.height = "32px"; area.style.height = Math.min(area.scrollHeight + 2, 140) + "px"; refit(); };
 $("text").oninput = grow;
 $("text").onkeydown = (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("send").requestSubmit(); } };
 
-async function refresh() {
+async function pull(machine) {
+  machine.checked = Date.now();
   try {
-    [sessions, spaces] = await Promise.all([api("/v1/agents"), api("/v1/workspaces")]);
-    for (const [id, one] of open) if (!one.socket && byId(id)?.live) one.connect();
-    for (const id of [...open.keys()]) if (!byId(id)?.live) closeTab(id);
-    const now = JSON.stringify([spaces, sessions.map((one) => [one.sessionId, one.name, one.live, stateOf(one), modelOf(one), one.accountName, one.workspaceId, one.workingFolder, Math.round(one.usage?.context?.used_percentage ?? -1)])]);
-    if (tabs.some((id) => !byId(id)?.live)) { tabs = tabs.filter((id) => byId(id)?.live); layout(); } else if (now !== drawn) chrome();
-    drawn = now;
-  } catch (error) { note(error.message); }
+    const [sessions, spaces] = await Promise.all([api("/v1/agents", null, machine), api("/v1/workspaces", null, machine)]);
+    if (!machine.tools.length) machine.tools = (await api("/v1/launch-options", null, machine)).sort((a, b) => (b.agentId === "claude") - (a.agentId === "claude"));
+    Object.assign(machine, { sessions: sessions.map((one) => ({ ...one, machine: machine.id })), spaces, online: true });
+  } catch (error) {
+    if (machine.online && machine.id === LOCAL) note(error.message);
+    machine.online = false;
+  }
+}
+async function refresh() {
+  await Promise.all([...machines.values()].filter((machine) => machine.online || Date.now() - machine.checked > RETRY_OFFLINE_MS).map(pull));
+  for (const [id, one] of [...open]) {
+    const session = byId(id);
+    if (!session) closeTab(id);
+    else if (session.live !== one.live || (session.live && !one.socket && homeOf(session).online)) { one.socket?.close(); one.connect(); }
+  }
+  const now = JSON.stringify([here, [...unfolded], [...machines.values()].map((machine) => [machine.name, machine.online, machine.spaces,
+    machine.sessions.map((one) => [one.sessionId, one.name, stateOf(one), modelOf(one), one.accountName, one.workspaceId, one.workingFolder, one.endedAt, Math.round(one.usage?.context?.used_percentage ?? -1)])])]);
+  if (tabs.some((id) => !byId(id))) layout(); else if (now !== drawn) chrome();
+  drawn = now;
 }
 async function mail() {
-  try {
-    const [fresh, mine, report] = await Promise.all([api("/v1/messages"), api("/v1/prompts"), api("/v1/usage")]);
-    if (fresh.length) {
-      inbox = inbox.concat(fresh.map((one) => ({ id: one.id, from: one.from.name, text: one.text, created: one.created }))).slice(-200);
-      localStorage.setItem("dockInbox", JSON.stringify(inbox));
-    }
-    sent = mine;
-    usageStrip(report);
-    drawer();
-  } catch (error) { note(error.message); }
+  await Promise.all([...machines.values()].filter((machine) => machine.online).map(async (machine) => {
+    try {
+      const [fresh, mine, usage] = await Promise.all([api("/v1/messages", null, machine), api("/v1/prompts", null, machine), api("/v1/usage", null, machine)]);
+      Object.assign(machine, { sent: mine, usage });
+      if (fresh.length) inbox = inbox.concat(fresh.map((one) => ({ from: machine.id === LOCAL ? one.from.name : `${one.from.name} on ${machine.name}`, text: one.text, created: one.created }))).slice(-200);
+    } catch { machine.usage = null; }
+  }));
+  localStorage.setItem("dockInbox", JSON.stringify(inbox));
+  usageCard();
+  drawer();
+}
+async function loadMachines() {
+  let list = [];
+  try { list = await api("/v1/machines", null, machines.get(LOCAL)); } catch { return; }
+  for (const id of [...machines.keys()]) if (id !== LOCAL && !list.some((one) => one.id === id)) machines.delete(id);
+  for (const one of list) Object.assign(machines.get(one.id) || machines.set(one.id, blank(one.id, one.name, "", "")).get(one.id), { name: one.name, url: one.url.replace(/\/+$/, ""), token: one.token });
+  if (!machines.has(here)) here = LOCAL;
 }
 
-$("lookButton").onclick = () => { $("backdrop").value = look.backdrop || "black"; $("accent").value = look.accent || DEFAULT_ACCENT; $("imagePart").hidden = $("backdrop").value !== "image"; $("look").showModal(); };
-$("backdrop").onchange = () => { look.backdrop = $("backdrop").value; $("imagePart").hidden = look.backdrop !== "image"; applyLook(); };
-$("accent").oninput = () => { look.accent = $("accent").value; applyLook(); };
-$("backdropFile").onchange = guard(async (event) => {
-  const bitmap = await createImageBitmap(event.target.files[0]), scale = Math.min(1, IMAGE_EDGE / Math.max(bitmap.width, bitmap.height));
-  const canvas = Object.assign(document.createElement("canvas"), { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
-  canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  look.image = canvas.toDataURL("image/jpeg", .82);
-  applyLook();
-});
-async function harbor(apply) {
-  const body = $("importBody"), count = (number, word, names) => node("p", "", `${number} ${word}${number === 1 ? "" : "s"}${names?.length ? ": " + names.join(", ") : ""}`);
-  $("importGo").hidden = true;
-  try {
-    const report = await api("/v1/import/harbor", { apply });
-    body.replaceChildren(count(report.accounts.length, "account", report.accounts), count(report.skills, "skill"), count(report.mcpServers.length, "MCP server", report.mcpServers));
-    if (report.skipped.length) {
-      const list = node("ul");
-      list.append(...report.skipped.map((one) => node("li", "", `${one.what}: ${one.why}`)));
-      body.append(node("p", "quiet", `Skipped (${report.skipped.length}):`), list);
-    }
-    if (report.applied) body.prepend(node("p", "done", "Imported."));
-    $("importGo").hidden = report.applied;
-  } catch (error) { body.replaceChildren(node("p", "quiet", error.message)); }
+const field = (label, control) => { const made = node("label"); made.append(label, control); return made; };
+const act = async (warn, work) => { warn.textContent = ""; try { await work(); } catch (error) { warn.textContent = error.message; } };
+const line = (name, detail, ...controls) => { const made = node("div", "line"); made.append(node("b", "", name), Object.assign(node("span", "detail", detail), { title: detail }), ...controls); return made; };
+function card(message, label, run) { const made = node("div", "card"); made.append(message, button(label, run)); return made; }
+const typed = (placeholder, value = "") => Object.assign(node("input"), { placeholder, value, autocomplete: "off", spellcheck: false });
+
+function lookPart(body) {
+  const backdrop = node("select"), file = Object.assign(node("input"), { type: "file", accept: "image/*" }), accent = Object.assign(node("input"), { type: "color", value: look.accent || DEFAULT_ACCENT });
+  backdrop.append(new Option("Black", "black"), new Option("Dark gradient", "gradient"), new Option("Custom image", "image"));
+  backdrop.value = look.backdrop || "black";
+  const image = field("Image file", file), warn = node("p", "bad");
+  image.hidden = backdrop.value !== "image";
+  backdrop.onchange = () => { look.backdrop = backdrop.value; image.hidden = look.backdrop !== "image"; applyLook(); };
+  accent.oninput = () => { look.accent = accent.value; applyLook(); };
+  file.onchange = () => act(warn, async () => {
+    const bitmap = await createImageBitmap(file.files[0]), scale = Math.min(1, IMAGE_EDGE / Math.max(bitmap.width, bitmap.height));
+    const canvas = Object.assign(document.createElement("canvas"), { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    look.image = canvas.toDataURL("image/jpeg", .82);
+    applyLook();
+  });
+  body.append(node("p", "", "The look is kept on this computer."), field("Backdrop", backdrop), image, field("Accent colour", accent), button("Back to the defaults", () => { look = {}; applyLook(); settings(); }), warn);
 }
-$("importButton").onclick = () => { $("look").close(); $("importBody").replaceChildren(node("p", "quiet", "Reading what Agent Harbor has...")); $("import").showModal(); harbor(false); };
-$("importGo").onclick = async () => { await harbor(true); drawn = ""; refresh(); };
+
+async function accountsPart(body) {
+  const warn = node("p", "bad"), list = node("div", "rows"), name = typed("Name, for example Claude MAX"), tool = node("select"), folder = typed("Profile folder that holds this login");
+  tool.append(...at().tools.filter((one) => one.agentId !== "shell").map((one) => new Option(one.name, one.agentId)));
+  const draw = (accounts) => {
+    list.replaceChildren(...accounts.map((one) => line(one.name, `${one.agentId} · ${one.profileDir}`,
+      button("Rename", () => act(warn, async () => { const next = await ask("Rename account", { value: one.name, yes: "Rename" }); if (next && next !== one.name) draw(await api("/v1/accounts/rename", { id: one.id, name: next })); })),
+      button("Remove", () => act(warn, async () => { if (await ask(`Remove ${one.name}?`, { text: "Its profile folder is not touched.", yes: "Remove" })) draw(await api("/v1/accounts/delete", { id: one.id, accountId: one.id })); })))));
+    if (!accounts.length) list.append(card("No accounts yet, and none is needed: sessions use the default login, which is the sign-in Claude Code already has on this computer. Add an account to use a second login side by side.", "Add a Claude account", () => { tool.value = "claude"; name.focus(); }));
+  };
+  const adder = node("div", "adder");
+  adder.append(name, tool, folder, browse(folder), button("Add account", () => act(warn, async () => {
+    if (!name.value.trim() || !folder.value.trim()) throw new Error("Give the account a name and its profile folder");
+    await api("/v1/accounts", { name: name.value.trim(), agentId: tool.value, profileDir: folder.value.trim() });
+    name.value = folder.value = "";
+    draw(await api("/v1/accounts"));
+  }), "primary"));
+  body.append(node("p", "", "An account is one signed-in profile folder of Claude Code or Codex. You pick it when you start a session. A new, empty folder asks you to sign in the first time."), list, adder, warn);
+  draw(await api("/v1/accounts"));
+}
+
+async function skillsPart(body) {
+  const warn = node("p", "bad"), list = node("div", "rows"), folder = typed("Folder that holds a SKILL.md"), count = node("p");
+  let dirs = await api("/v1/skills");
+  const save = (next) => act(warn, async () => { dirs = await api("/v1/skills", next); draw(); });
+  const draw = () => {
+    count.textContent = `${dirs.length} skill folder${dirs.length === 1 ? "" : "s"}. New sessions get them; running sessions keep what they started with.`;
+    list.replaceChildren(...dirs.map((dir) => { const made = line(dir.split(/[\\/]/).filter(Boolean).pop(), dir, button("Remove", () => save(dirs.filter((one) => one !== dir)))); made.children[1].classList.add("path"); return made; }));
+    if (!dirs.length) list.append(card("No skills yet. A skill is a folder with a SKILL.md that tells an agent how to do one kind of task.", "Add a skill folder", () => folder.focus()));
+  };
+  const adder = node("div", "adder");
+  adder.append(folder, browse(folder), button("Add skill", () => folder.value.trim() && save([...dirs, folder.value.trim()]).then(() => { if (!warn.textContent) folder.value = ""; }), "primary"));
+  body.append(count, list, adder, warn);
+  draw();
+}
+
+const masked = (definition) => { const copy = structuredClone(definition); for (const part of SECRET_PARTS) for (const key of Object.keys(copy[part] || {})) copy[part][key] = MASK; return copy; };
+function unmasked(edited, original) {
+  for (const part of SECRET_PARTS) for (const [key, value] of Object.entries(edited[part] || {})) if (value === MASK) {
+    if (original?.[part]?.[key] === undefined) throw new Error(`Type the real value for ${key}`);
+    edited[part][key] = original[part][key];
+  }
+  return edited;
+}
+async function mcpPart(body) {
+  const warn = node("p", "bad"), list = node("div", "rows"), editor = Object.assign(node("div"), { id: "editor" });
+  let report = await api("/v1/mcp");
+  const save = async (definitions) => { await api("/v1/mcp", definitions); report = await api("/v1/mcp"); editor.replaceChildren(); draw(); };
+  const edit = (name) => {
+    const original = name ? report.definitions[name] : null, title = typed("Server name", name || "");
+    const area = Object.assign(node("textarea"), { rows: 10, spellcheck: false, value: JSON.stringify(masked(original || { command: "", args: [], env: {} }), null, 2) });
+    const actions = node("div", "adder");
+    actions.append(button("Save", () => act(warn, async () => {
+      const key = title.value.trim(), definition = unmasked(JSON.parse(area.value), original);
+      if (!key) throw new Error("Give the server a name");
+      if (!definition.command && !definition.url) throw new Error('A server needs a "command" or a "url"');
+      const next = { ...report.definitions, [key]: definition };
+      if (name && name !== key) delete next[name];
+      await save(next);
+    }), "primary"), button("Cancel", () => editor.replaceChildren()));
+    editor.replaceChildren(field("Name", title), field("Definition as JSON. Secret values show as dots and stay as they are unless you replace them.", area), actions);
+    title.focus();
+  };
+  const draw = () => {
+    list.replaceChildren(...report.servers.map((server) => {
+      const definition = report.definitions?.[server.name] || {}, secrets = SECRET_PARTS.flatMap((part) => Object.keys(definition[part] || {}));
+      const detail = [server.kind, definition.perSession ? "one per session" : "shared", server.tools == null ? null : `${server.tools} tools`, server.running ? `${server.processes} running` : "stopped",
+        secrets.length ? secrets.map((key) => `${key}=${MASK}`).join(" ") : null].filter(Boolean).join(" · ");
+      const made = line(server.name, detail, button("Edit", () => edit(server.name)), button("Delete", () => act(warn, async () => { if (await ask(`Delete the MCP server ${server.name}?`, { yes: "Delete" })) await save(Object.fromEntries(Object.entries(report.definitions).filter(([key]) => key !== server.name))); })));
+      made.prepend(node("span", "dot " + (server.running ? "waiting" : "")));
+      return made;
+    }));
+    if (!report.servers.length) list.append(card("No MCP servers yet. A server gives agents extra tools. It starts the first time an agent calls one and stops by itself when idle.", "Add a server", () => edit(null)));
+  };
+  body.append(node("p", "", "Tool servers every session can call. A green dot means a process is running right now."), list, button("Add a server", () => edit(null)), editor, warn);
+  draw();
+}
+
+async function discordPart(body) {
+  const warn = node("p", "bad"), box = Object.assign(node("input"), { type: "checkbox" }), row = node("label", "switch");
+  box.checked = (await api("/v1/settings", {})).discordPresence;
+  box.onchange = () => act(warn, async () => { box.checked = (await api("/v1/settings", { discordPresence: box.checked })).discordPresence; });
+  row.append(box, "Show MoonwakeDock as my activity in Discord");
+  body.append(row, node("p", "quiet", "Discord shows a card while the app runs. Nothing from your terminals is sent."), warn);
+}
+
+async function machinesPart(body) {
+  const warn = node("p", "bad"), list = node("div", "rows"), editor = Object.assign(node("div"), { id: "editor" }), local = machines.get(LOCAL);
+  let known = await api("/v1/machines", null, local);
+  const save = async (next) => { known = await api("/v1/machines", next, local); await loadMachines(); await refresh(); drawn = ""; chrome(); editor.replaceChildren(); draw(); };
+  const edit = (machine) => {
+    const name = typed("Name, for example MiniPC", machine?.name), url = typed("Address, for example http://192.168.1.4:8870", machine?.url), key = Object.assign(typed(machine ? "Leave empty to keep the token" : "Owner token of that machine"), { type: "password" });
+    const actions = node("div", "adder");
+    actions.append(button("Save", () => act(warn, async () => {
+      if (!name.value.trim() || !/^https?:\/\//.test(url.value.trim())) throw new Error("Give a name and an address that starts with http://");
+      if (!machine && !key.value) throw new Error("Paste the owner token of that machine (token.txt in its data folder)");
+      const entry = { ...(machine ? { id: machine.id } : {}), name: name.value.trim(), url: url.value.trim().replace(/\/+$/, ""), token: key.value || machine.token };
+      await save(machine ? known.map((one) => (one.id === machine.id ? entry : one)) : [...known, entry]);
+    }), "primary"), button("Cancel", () => editor.replaceChildren()));
+    editor.replaceChildren(field("Name", name), field("Address", url), field("Token", key), actions);
+    name.focus();
+  };
+  const draw = () => {
+    list.replaceChildren(line("This PC", "this computer"), ...known.map((one) => {
+      const made = line(one.name, `${one.url} · token ${MASK} · ${machines.get(one.id)?.online ? "online" : "offline"}`, button("Edit", () => edit(one)),
+        button("Remove", () => act(warn, async () => { if (await ask(`Remove ${one.name}?`, { text: "It only leaves this list. Nothing on that machine changes.", yes: "Remove" })) await save(known.filter((other) => other.id !== one.id)); })));
+      made.prepend(node("span", "dot " + (machines.get(one.id)?.online ? "waiting" : "")));
+      return made;
+    }));
+    list.firstChild.prepend(node("span", "dot waiting"));
+  };
+  body.append(node("p", "", "Other computers that run MoonwakeDock. This window talks to each one directly, so it must be reachable on your network. Its token is the owner token from that machine."), list, button("Add a machine", () => edit(null)), editor, warn);
+  draw();
+}
+
+const SETTINGS = { Appearance: lookPart, Accounts: accountsPart, Skills: skillsPart, "MCP servers": mcpPart, Discord: discordPart, Machines: machinesPart };
+const PER_MACHINE = ["Accounts", "Skills", "MCP servers", "Discord"];
+let settingsPart = "Appearance";
+function settings(part = settingsPart) {
+  settingsPart = part;
+  $("setNav").replaceChildren(node("b", "", "Settings"), ...Object.keys(SETTINGS).map((name) => button(name, () => settings(name), name === part ? "on" : "")));
+  const body = $("setBody");
+  body.replaceChildren(node("h3", "", PER_MACHINE.includes(part) && at().id !== LOCAL ? `${part} on ${at().name}` : part), node("p", "quiet", "Loading..."));
+  Promise.resolve().then(() => SETTINGS[part](body)).catch((error) => body.append(node("p", "bad", error.message))).finally(() => body.children[1]?.textContent === "Loading..." && body.children[1].remove());
+  if (!$("settings").open) $("settings").showModal();
+}
+$("lookButton").onclick = () => settings();
+$("setClose").onclick = () => $("settings").close();
+
 $("split").onclick = () => { split = !split; if (split && !panes[1]) panes[1] = tabs.find((id) => !panes.includes(id)) || null; layout(); };
 document.querySelectorAll(".pane").forEach((pane, index) => pane.addEventListener("pointerdown", () => { if (focus !== index) { focus = index; chrome(); } }));
 addEventListener("resize", refit);
@@ -700,11 +966,11 @@ addEventListener("focus", refit);
 new ResizeObserver(refit).observe($("panes"));
 document.addEventListener("pointerdown", (event) => { if (!$("menu").contains(event.target) && !event.target.closest(".space")) $("menu").hidden = true; });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") { $("menu").hidden = true; if (!$("drawer").hidden) toggleDrawer(false); return; }
+  if (event.key === "Escape") { $("menu").hidden = true; if (!$("drawer").hidden && !document.querySelector("dialog[open]")) toggleDrawer(false); return; }
   if (!event.altKey || event.ctrlKey || document.querySelector("dialog[open]")) return;
-  const key = event.key.toLowerCase(), space = byId(panes[focus])?.workspaceId || spaces[0]?.id;
+  const key = event.key.toLowerCase(), focused = byId(panes[focus]), space = (focused?.machine === here && focused.workspaceId) || at().spaces[0]?.id;
   const done = { "\\": () => $("split").click(), p: () => $("text").focus(), i: () => toggleDrawer(), w: () => panes[focus] && closeTab(panes[focus]),
-    n: () => space && launchMenu(space, $("tree").querySelector(".space button") || $("addSpace")),
+    n: () => (space ? launchMenu(space, $("tree").querySelector(".space") || $("addSpace")) : $("addSpace").click()),
     arrowleft: () => split && open.get(panes[focus = 0])?.term.focus(), arrowright: () => split && open.get(panes[focus = 1])?.term.focus() }[key];
   const tab = /^[1-9]$/.test(key) && tabs[key - 1];
   if (!done && !tab) return;
@@ -713,7 +979,7 @@ document.addEventListener("keydown", (event) => {
   chrome();
 });
 
-guard(async () => { tools = (await api("/v1/launch-options")).sort((a, b) => (b.agentId === "claude") - (a.agentId === "claude")); await refresh(); layout(); await mail(); })();
+guard(async () => { await loadMachines(); await refresh(); layout(); await mail(); })();
 setInterval(refresh, 2000);
 setInterval(mail, 4000);
 </script>

@@ -1,12 +1,28 @@
 use serde::{Deserialize, Serialize};
-use std::{ffi::c_void, fs, path::Path};
+use serde_json::{json, Value};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ffi::c_void,
+    fs,
+    path::Path,
+    sync::{mpsc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 use tao::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    platform::windows::IconExtWindows,
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
     window::{Icon, Window, WindowBuilder},
 };
+use webview2_com::{
+    take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DownloadStartingEventHandler,
+    Microsoft::Web::WebView2::Win32::{ICoreWebView2Deferral, ICoreWebView2ScriptDialogOpeningEventArgs, ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_SCRIPT_DIALOG_KIND},
+    ScriptDialogOpeningEventHandler, StateChangedEventHandler,
+};
+use windows_core::{Interface, HSTRING, PWSTR};
+use wry::WebViewExtWindows;
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
@@ -17,12 +33,20 @@ const ICON: u16 = 1;
 const SMALLEST: (u32, u32) = (480, 320);
 const ALREADY_EXISTS: u32 = 183;
 const FOREVER: u32 = u32::MAX;
+const PARKED: i32 = -32000;
+const SHOWN: i32 = 120;
+const SHOW_WITHOUT_ACTIVATING: i32 = 4;
+const BROWSER_WAIT: Duration = Duration::from_secs(30);
+const DIALOGS: [&str; 4] = ["alert", "confirm", "prompt", "beforeunload"];
+const DIALOGS_KEPT: usize = 20;
+const DOWNLOADS: [&str; 3] = ["in progress", "interrupted", "completed"];
 
 extern "system" {
     fn CreateEventW(security: *const c_void, manual_reset: i32, signalled: i32, name: *const u16) -> isize;
     fn SetEvent(event: isize) -> i32;
     fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
     fn GetLastError() -> u32;
+    fn ShowWindow(window: isize, command: i32) -> i32;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -40,6 +64,335 @@ enum Wake {
     Loaded,
     Open,
     Quit,
+    Browser(Ask),
+}
+
+type Reply<T> = mpsc::Sender<Result<T, String>>;
+
+enum Ask {
+    Tabs { workspace: String, reply: Reply<dock_browser::Tabs> },
+    OpenTab { workspace: String, url: String, reply: Option<Reply<String>> },
+    Activate { workspace: String, tab: String, reply: Reply<()> },
+    CloseTab { workspace: String, tab: String },
+    Call { workspace: String, tab: String, method: String, params: String, reply: Reply<String> },
+    Show { workspace: String, visible: bool, reply: Reply<()> },
+    Close { workspace: String },
+    Dialog { workspace: String, kind: &'static str, message: String, answer: &'static str },
+    Answer { workspace: String, input: String, reply: Reply<String> },
+    Download { workspace: String, file: String, url: String, state: i32 },
+}
+
+struct Tab {
+    id: String,
+    view: wry::WebView,
+    _context: wry::WebContext,
+    window: Window,
+}
+
+#[derive(Default)]
+struct Space {
+    tabs: Vec<Tab>,
+    active: String,
+    shown: bool,
+    made: u32,
+    dialogs: Vec<Value>,
+    downloads: Vec<Value>,
+}
+
+static UI: OnceLock<Mutex<EventLoopProxy<Wake>>> = OnceLock::new();
+static BLOCKED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static MANUAL: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static WAITING: RefCell<HashMap<String, (ICoreWebView2ScriptDialogOpeningEventArgs, ICoreWebView2Deferral)>> = RefCell::new(HashMap::new());
+}
+
+fn blocked(workspace: &str) -> Option<String> {
+    BLOCKED.lock().unwrap().iter().find(|(waiting, _)| waiting == workspace).map(|(_, kind)| kind.clone())
+}
+
+fn forget(workspace: &str) {
+    BLOCKED.lock().unwrap().retain(|(waiting, _)| waiting != workspace);
+    WAITING.with(|waiting| waiting.borrow_mut().remove(workspace));
+}
+
+pub struct BrowserHost;
+
+fn send(ask: Ask) -> Result<(), String> {
+    let ui = UI.get().ok_or("the browser needs the app window")?;
+    ui.lock().unwrap().send_event(Wake::Browser(ask)).map_err(|_| "the app is closing".into())
+}
+
+fn ask<T>(make: impl FnOnce(Reply<T>) -> Ask) -> Result<T, String> {
+    let (reply, answer) = mpsc::channel();
+    send(make(reply))?;
+    answer.recv_timeout(BROWSER_WAIT).map_err(|_| "the browser did not answer in time")?
+}
+
+impl dock_browser::Host for BrowserHost {
+    fn tabs(&self, workspace: &str) -> dock_browser::Tabs {
+        ask(|reply| Ask::Tabs { workspace: workspace.to_owned(), reply }).unwrap_or_default()
+    }
+
+    fn open_tab(&self, workspace: &str) -> Result<String, String> {
+        ask(|reply| Ask::OpenTab { workspace: workspace.to_owned(), url: "about:blank".into(), reply: Some(reply) })
+    }
+
+    fn activate(&self, workspace: &str, tab: &str) -> Result<(), String> {
+        ask(|reply| Ask::Activate { workspace: workspace.to_owned(), tab: tab.to_owned(), reply })
+    }
+
+    fn close_tab(&self, workspace: &str, tab: &str) {
+        let _ = send(Ask::CloseTab { workspace: workspace.to_owned(), tab: tab.to_owned() });
+    }
+
+    fn call(&self, workspace: &str, tab: &str, method: &str, params: Value) -> Result<Value, String> {
+        let waiting = || blocked(workspace).map(|kind| format!("the page is waiting on a {kind} dialog: answer it with the dialog action"));
+        let (reply, answer) = mpsc::channel();
+        if let Some(problem) = waiting() {
+            return Err(problem);
+        }
+        send(Ask::Call { workspace: workspace.to_owned(), tab: tab.to_owned(), method: method.to_owned(), params: params.to_string(), reply })?;
+        let deadline = Instant::now() + BROWSER_WAIT;
+        loop {
+            match (answer.recv_timeout(Duration::from_millis(50)), waiting()) {
+                (Ok(answer), _) => return serde_json::from_str(&answer?).map_err(|_| "the browser sent an unreadable answer".into()),
+                (Err(_), Some(problem)) => return Err(problem),
+                (Err(_), None) if Instant::now() > deadline => return Err("the browser did not answer in time".into()),
+                (Err(_), None) => {}
+            }
+        }
+    }
+
+    fn dialog(&self, workspace: &str, input: &Value) -> Result<Value, String> {
+        let answer = ask(|reply| Ask::Answer { workspace: workspace.to_owned(), input: input.to_string(), reply })?;
+        serde_json::from_str(&answer).map_err(|_| "the browser sent an unreadable answer".into())
+    }
+
+    fn show(&self, workspace: &str, visible: bool) -> Result<(), String> {
+        ask(|reply| Ask::Show { workspace: workspace.to_owned(), visible, reply })
+    }
+
+    fn close(&self, workspace: &str) {
+        let _ = send(Ask::Close { workspace: workspace.to_owned() });
+    }
+}
+
+fn arrange(space: &Space, focus: bool) {
+    for tab in &space.tabs {
+        let front = space.shown && tab.id == space.active;
+        let _ = tab.window.set_skip_taskbar(!front);
+        let corner = if front { SHOWN } else { PARKED };
+        tab.window.set_outer_position(PhysicalPosition::new(corner, corner));
+        if front && focus {
+            tab.window.set_focus();
+        }
+    }
+}
+
+fn tab(target: &EventLoopWindowTarget<Wake>, data_dir: &Path, workspace: &str, id: String, url: &str) -> Result<Tab, String> {
+    let folder: String = workspace.chars().filter(|letter| letter.is_ascii_alphanumeric() || *letter == '-').collect();
+    let window = WindowBuilder::new()
+        .with_title(format!("{TITLE} browser"))
+        .with_inner_size(LogicalSize::new(1280.0, 800.0))
+        .with_visible(false)
+        .with_focused(false)
+        .with_skip_taskbar(true)
+        .with_window_icon(Icon::from_resource(ICON, None).ok())
+        .build(target)
+        .map_err(|error| error.to_string())?;
+    let profile = data_dir.join("browser").join(folder);
+    let mut context = wry::WebContext::new(Some(profile.clone()));
+    let opener = workspace.to_owned();
+    let view = wry::WebViewBuilder::new_with_web_context(&mut context)
+        .with_new_window_req_handler(move |url, _| {
+            let _ = send(Ask::OpenTab { workspace: opener.clone(), url, reply: None });
+            wry::NewWindowResponse::Deny
+        })
+        .with_url(url)
+        .build(&window)
+        .map_err(|error| error.to_string())?;
+    let (webview, noted) = (view.webview(), workspace.to_owned());
+    let answering = ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut message, mut kind) = (PWSTR::null(), COREWEBVIEW2_SCRIPT_DIALOG_KIND::default());
+        unsafe {
+            args.Message(&mut message)?;
+            args.Kind(&mut kind)?;
+            let name = usize::try_from(kind.0).ok().and_then(|kind| DIALOGS.get(kind)).copied().unwrap_or("dialog");
+            let manual = MANUAL.with(|manual| manual.borrow().contains(&noted));
+            let _ = send(Ask::Dialog { workspace: noted.clone(), kind: name, message: take_pwstr(message), answer: if manual { "waiting" } else { "accepted" } });
+            if !manual {
+                return args.Accept();
+            }
+            let deferral = args.GetDeferral()?;
+            BLOCKED.lock().unwrap().push((noted.clone(), name.to_owned()));
+            WAITING.with(|waiting| waiting.borrow_mut().insert(noted.clone(), (args, deferral)));
+            Ok(())
+        }
+    }));
+    let (folder, owner) = (profile.join("downloads"), workspace.to_owned());
+    let saving = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut url, mut suggested) = (PWSTR::null(), PWSTR::null());
+        unsafe {
+            let operation = args.DownloadOperation()?;
+            operation.Uri(&mut url)?;
+            args.ResultFilePath(&mut suggested)?;
+            let suggested = take_pwstr(suggested);
+            let file = folder.join(Path::new(&suggested).file_name().unwrap_or("download".as_ref()));
+            let _ = fs::create_dir_all(&folder);
+            args.SetResultFilePath(&HSTRING::from(file.as_os_str()))?;
+            args.SetHandled(true)?;
+            let report = {
+                let (owner, file, url) = (owner.clone(), file.display().to_string(), take_pwstr(url));
+                move |state: i32| drop(send(Ask::Download { workspace: owner.clone(), file: file.clone(), url: url.clone(), state }))
+            };
+            report(0);
+            let changed = StateChangedEventHandler::create(Box::new(move |operation, _| {
+                let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                if let Some(operation) = operation {
+                    operation.State(&mut state)?;
+                }
+                report(state.0);
+                Ok(())
+            }));
+            operation.add_StateChanged(&changed, &mut 0)
+        }
+    }));
+    let hooked = unsafe {
+        webview
+            .Settings()
+            .and_then(|settings| settings.SetAreDefaultScriptDialogsEnabled(false))
+            .and_then(|()| webview.add_ScriptDialogOpening(&answering, &mut 0))
+            .and_then(|()| webview.cast::<ICoreWebView2_4>())
+            .and_then(|webview| webview.add_DownloadStarting(&saving, &mut 0))
+    };
+    hooked.map_err(|error| error.message())?;
+    window.set_outer_position(PhysicalPosition::new(PARKED, PARKED));
+    unsafe { ShowWindow(window.hwnd(), SHOW_WITHOUT_ACTIVATING) };
+    Ok(Tab { id, view, _context: context, window })
+}
+
+fn answer(spaces: &mut HashMap<String, Space>, workspace: &str, input: &Value) -> Result<Value, String> {
+    match input["op"].as_str().unwrap_or("status") {
+        "status" => {}
+        "policy" => {
+            let manual = match input["policy"].as_str() {
+                Some("manual") => true,
+                Some("auto") => false,
+                _ => return Err("policy is manual or auto".into()),
+            };
+            MANUAL.with(|known| {
+                let mut known = known.borrow_mut();
+                known.retain(|listed| listed != workspace);
+                known.extend(manual.then(|| workspace.to_owned()));
+            });
+        }
+        op @ ("accept" | "dismiss") => {
+            let (args, deferral) = WAITING.with(|waiting| waiting.borrow_mut().remove(workspace)).ok_or("no dialog is open")?;
+            forget(workspace);
+            let answered = unsafe {
+                let text = input["promptText"].as_str().filter(|_| op == "accept").map_or(Ok(()), |text| args.SetResultText(&HSTRING::from(text)));
+                let accepted = if op == "accept" { text.and_then(|()| args.Accept()) } else { Ok(()) };
+                accepted.and_then(|()| deferral.Complete())
+            };
+            answered.map_err(|error| error.message())?;
+            if let Some(last) = spaces.get_mut(workspace).and_then(|space| space.dialogs.last_mut()) {
+                last["answer"] = json!(if op == "accept" { "accepted" } else { "dismissed" });
+            }
+        }
+        other => return Err(format!("unknown dialog op {other}")),
+    }
+    let manual = MANUAL.with(|known| known.borrow().iter().any(|listed| listed == workspace));
+    Ok(json!({ "policy": if manual { "manual" } else { "auto" }, "pending": blocked(workspace) }))
+}
+
+fn browse(ask: Ask, spaces: &mut HashMap<String, Space>, target: &EventLoopWindowTarget<Wake>, data_dir: &Path) {
+    match ask {
+        Ask::Tabs { workspace, reply } => {
+            let tabs = spaces.get(&workspace).map(|space| dock_browser::Tabs { ids: space.tabs.iter().map(|tab| tab.id.clone()).collect(), active: Some(space.active.clone()), visible: space.shown, dialogs: space.dialogs.clone(), downloads: space.downloads.clone() });
+            let _ = reply.send(Ok(tabs.unwrap_or_default()));
+        }
+        Ask::OpenTab { workspace, url, reply } => {
+            let space = spaces.entry(workspace.clone()).or_default();
+            space.made += 1;
+            let opened = tab(target, data_dir, &workspace, space.made.to_string(), &url).map(|fresh| {
+                space.active = fresh.id.clone();
+                space.tabs.push(fresh);
+                arrange(space, false);
+                space.active.clone()
+            });
+            if space.tabs.is_empty() {
+                spaces.remove(&workspace);
+            }
+            if let Some(reply) = reply {
+                let _ = reply.send(opened);
+            }
+        }
+        Ask::Activate { workspace, tab, reply } => {
+            let found = spaces.get_mut(&workspace).filter(|space| space.tabs.iter().any(|open| open.id == tab)).map(|space| {
+                space.active = tab.clone();
+                arrange(space, false);
+            });
+            let _ = reply.send(found.ok_or_else(|| format!("there is no tab {tab}")));
+        }
+        Ask::CloseTab { workspace, tab } => {
+            if let Some(space) = spaces.get_mut(&workspace) {
+                space.tabs.retain(|open| open.id != tab);
+                if space.active == tab {
+                    space.active = space.tabs.last().map(|open| open.id.clone()).unwrap_or_default();
+                }
+                arrange(space, false);
+                if space.tabs.is_empty() {
+                    spaces.remove(&workspace);
+                    forget(&workspace);
+                }
+            }
+        }
+        Ask::Close { workspace } => {
+            spaces.remove(&workspace);
+            forget(&workspace);
+        }
+        Ask::Dialog { workspace, kind, message, answer } => {
+            if let Some(space) = spaces.get_mut(&workspace) {
+                space.dialogs.push(json!({ "type": kind, "message": message, "answer": answer }));
+                let extra = space.dialogs.len().saturating_sub(DIALOGS_KEPT);
+                space.dialogs.drain(..extra);
+            }
+        }
+        Ask::Answer { workspace, input, reply } => drop(reply.send(answer(spaces, &workspace, &serde_json::from_str(&input).unwrap_or_default()).map(|status| status.to_string()))),
+        Ask::Download { workspace, file, url, state } => {
+            if let Some(space) = spaces.get_mut(&workspace) {
+                let entry = json!({ "file": file, "url": url, "state": usize::try_from(state).ok().and_then(|state| DOWNLOADS.get(state)).unwrap_or(&"unknown") });
+                match space.downloads.iter_mut().find(|known| known["file"] == entry["file"]) {
+                    Some(known) => *known = entry,
+                    None => space.downloads.push(entry),
+                }
+            }
+        }
+        Ask::Show { workspace, visible, reply } => {
+            let shown = spaces.get_mut(&workspace).map(|space| {
+                space.shown = visible;
+                arrange(space, true);
+            });
+            let _ = reply.send(shown.ok_or_else(|| "this workspace has no browser open yet".to_owned()));
+        }
+        Ask::Call { workspace, tab, method, params, reply } => {
+            let Some(open) = spaces.get(&workspace).and_then(|space| space.tabs.iter().find(|open| open.id == tab)) else {
+                return drop(reply.send(Err(format!("there is no tab {tab}"))));
+            };
+            let done = reply.clone();
+            let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, answer| {
+                let _ = done.send(status.map(|()| answer).map_err(|error| error.message()));
+                Ok(())
+            }));
+            let started = unsafe { open.view.webview().CallDevToolsProtocolMethod(&HSTRING::from(method), &HSTRING::from(params), &handler) };
+            if let Err(error) = started {
+                let _ = reply.send(Err(error.message()));
+            }
+        }
+    }
 }
 
 fn fit(saved: Placement, screens: &[Screen]) -> Option<Placement> {
@@ -103,6 +456,7 @@ pub fn window(url: &str, data_dir: &Path) {
         return;
     }
     let event_loop = EventLoopBuilder::<Wake>::with_user_event().build();
+    let _ = UI.set(Mutex::new(event_loop.create_proxy()));
     let wake = |proxy: EventLoopProxy<Wake>, event: fn() -> Wake| move || drop(proxy.send_event(event()));
     std::thread::spawn({
         let open = wake(event_loop.create_proxy(), || Wake::Open);
@@ -137,7 +491,9 @@ pub fn window(url: &str, data_dir: &Path) {
 
     let mut normal = restored.map(|placed| Placement { maximized: false, ..placed });
     let mut first = true;
-    event_loop.run(move |event, _, flow| {
+    let data_dir = data_dir.to_path_buf();
+    let mut spaces = HashMap::new();
+    event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         let remember = |normal: Option<Placement>| {
             if let Some(placed) = normal {
@@ -157,7 +513,14 @@ pub fn window(url: &str, data_dir: &Path) {
                 remember(normal);
                 *flow = ControlFlow::Exit;
             }
-            Event::WindowEvent { event: WindowEvent::Moved(_) | WindowEvent::Resized(_), .. } => normal = measured(&window).or(normal),
+            Event::UserEvent(Wake::Browser(ask)) => browse(ask, &mut spaces, target, &data_dir),
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id != window.id() => {
+                if let Some(space) = spaces.values_mut().find(|space| space.tabs.iter().any(|tab| tab.window.id() == window_id)) {
+                    space.shown = false;
+                    arrange(space, false);
+                }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::Moved(_) | WindowEvent::Resized(_), .. } if window_id == window.id() => normal = measured(&window).or(normal),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 remember(normal);
                 if tray.is_some() {

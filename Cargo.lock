@@ -575,7 +575,9 @@ name = "dockd"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "dock-agents",
+ "dock-browser",
  "dock-mcp",
  "dock-queue",
  "dock-term",
@@ -590,6 +592,8 @@ dependencies = [
  "tower",
  "tray-icon",
  "uuid",
+ "webview2-com",
+ "windows-core",
  "winresource",
  "wry",
 ]

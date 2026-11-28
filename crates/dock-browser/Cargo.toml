@@ -1,0 +1,8 @@
+[package]
+name = "dock-browser"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+base64 = "0.22"
+serde_json = "1"

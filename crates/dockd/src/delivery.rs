@@ -21,7 +21,7 @@ pub struct Outgoing {
     to_session_id: Option<String>,
     text: String,
     mode: Option<String>,
-    send_at: Option<f64>,
+    send_at: Option<serde_json::Value>,
 }
 
 fn sender(app: &App, caller: &Caller) -> Result<Sender, crate::Failure> {
@@ -44,7 +44,12 @@ fn send(app: &App, caller: &Caller, input: Outgoing, kind: Kind) -> Reply {
     if to != OWNER {
         app.record(&to)?;
     }
-    let id = app.queue.lock().unwrap().push(clock(), sender(app, caller)?, NewDelivery { kind, mode, send_at: input.send_at, to, text: input.text }).map_err(|why| failure(StatusCode::TOO_MANY_REQUESTS, why))?;
+    let send_at = match input.send_at {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(time)) => Some(chrono::DateTime::parse_from_rfc3339(&time).map_err(|_| failure(StatusCode::BAD_REQUEST, "sendAt is seconds since 1970 or a time like 2026-11-28T21:30:00+01:00"))?.timestamp() as f64),
+        Some(other) => Some(other.as_f64().ok_or_else(|| failure(StatusCode::BAD_REQUEST, "sendAt is a number or a time"))?),
+    };
+    let id = app.queue.lock().unwrap().push(clock(), sender(app, caller)?, NewDelivery { kind, mode, send_at, to, text: input.text }).map_err(|why| failure(StatusCode::TOO_MANY_REQUESTS, why))?;
     app.save_queue().map_err(broken)?;
     Ok(Json(json!({ "id": id, "state": "waiting" })))
 }

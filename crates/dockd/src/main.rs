@@ -36,6 +36,8 @@ use std::{
 const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
 const STALE_TURN_SECONDS: f64 = 30.0;
+const HISTORY_BYTES: usize = 4 << 20;
+const BROWSER_IDLE: Duration = Duration::from_secs(900);
 const MCP_IDLE: Duration = Duration::from_secs(90);
 const DISCORD_APP: &str = "1576253755849048225";
 const BEFORE_ENTER: Duration = Duration::from_millis(350);
@@ -151,6 +153,7 @@ struct App {
     queue: Arc<Mutex<dock_queue::Queue>>,
     hub: Arc<dock_mcp::Hub>,
     presence: Arc<Mutex<Option<(Presence, TokenCount)>>>,
+    browser: Arc<dock_browser::Browser>,
 }
 
 type Failure = (StatusCode, Json<Value>);
@@ -190,6 +193,7 @@ impl App {
             terminals: Arc::default(),
             hub: Arc::new(dock_mcp::Hub::new(data_dir.join("mcp-cache"), MCP_IDLE)),
             presence: Arc::default(),
+            browser: Arc::new(dock_browser::Browser::new(Box::new(shell::BrowserHost))),
             queue: Arc::new(Mutex::new(fs::read(data_dir.join("queue.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())),
         };
         app.hub.set_servers(app.stored.lock().unwrap().mcp_servers.clone());
@@ -259,6 +263,12 @@ impl App {
 
     fn history_file(&self, id: &str) -> PathBuf {
         self.data_dir.join("terminals").join(format!("{id}.log"))
+    }
+
+    fn forget_history(&self, id: &str) {
+        let file = self.history_file(id);
+        let _ = fs::remove_file(file.with_extension("log.1"));
+        let _ = fs::remove_file(file);
     }
 
     fn save_queue(&self) -> io::Result<()> {
@@ -356,6 +366,7 @@ impl App {
             self.hub.end_session(id);
         }
         self.terminals.lock().unwrap().retain(|id, _| !terminals.contains(&(id.clone(), true)));
+        self.browser.close_idle(BROWSER_IDLE);
     }
 }
 
@@ -418,6 +429,124 @@ async fn create_workspace(State(app): State<App>, Json(input): Json<NewWorkspace
     stored.workspaces.push(workspace.clone());
     app.save(&stored).map_err(broken)?;
     Ok(Json(json!(workspace)))
+}
+
+#[derive(Deserialize)]
+struct Change {
+    id: String,
+    name: Option<String>,
+}
+
+fn named(name: Option<String>) -> Result<String, Failure> {
+    name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty() && name.len() <= 80).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "a name is 1 to 80 characters"))
+}
+
+async fn rename_workspace(State(app): State<App>, Json(input): Json<Change>) -> Reply {
+    let name = named(input.name)?;
+    let mut stored = app.stored.lock().unwrap();
+    stored.workspaces.iter_mut().find(|workspace| workspace.id == input.id).ok_or_else(|| failure(StatusCode::NOT_FOUND, "no such workspace"))?.name = name;
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(json!(stored.workspaces)))
+}
+
+async fn delete_workspace(State(app): State<App>, Json(input): Json<Change>) -> Reply {
+    let mut stored = app.stored.lock().unwrap();
+    if stored.sessions.iter().any(|session| session.workspace_id == input.id && session.ended_at.is_none()) {
+        return Err(failure(StatusCode::CONFLICT, "end its running sessions first"));
+    }
+    let before = stored.workspaces.len();
+    stored.workspaces.retain(|workspace| workspace.id != input.id);
+    if stored.workspaces.len() == before {
+        return Err(failure(StatusCode::NOT_FOUND, "no such workspace"));
+    }
+    let gone: Vec<String> = stored.sessions.iter().filter(|session| session.workspace_id == input.id).map(|session| session.id.clone()).collect();
+    stored.sessions.retain(|session| session.workspace_id != input.id);
+    app.save(&stored).map_err(broken)?;
+    let _ = app.browser.command(&input.id, &json!({ "action": "close" }));
+    for id in gone {
+        app.forget_history(&id);
+    }
+    Ok(Json(json!(stored.workspaces)))
+}
+
+async fn rename_account(State(app): State<App>, Json(input): Json<Change>) -> Reply {
+    let name = named(input.name)?;
+    let mut stored = app.stored.lock().unwrap();
+    stored.accounts.iter_mut().find(|account| account.id == input.id).ok_or_else(|| failure(StatusCode::NOT_FOUND, "no such account"))?.name = name;
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(json!(stored.accounts)))
+}
+
+async fn history(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<TerminalQuery>) -> Result<Response, Failure> {
+    let id = app.target(&caller, query.id)?;
+    app.record(&id)?;
+    let bytes = read_history_tail(&app.history_file(&id), HISTORY_BYTES).map_err(broken)?;
+    Ok(([(CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserQuery {
+    workspace_id: Option<String>,
+    max_chars: Option<u64>,
+    max: Option<u64>,
+}
+
+fn browser_workspace(app: &App, caller: &Caller, asked: Option<&str>) -> Result<String, Failure> {
+    let own = caller.0.as_ref().map(|id| app.record(id).map(|record| record.workspace_id)).transpose()?;
+    let stored = app.stored.lock().unwrap();
+    match (own, asked) {
+        (Some(own), Some(asked)) if own != asked => Err(failure(StatusCode::FORBIDDEN, "that is another workspace's browser")),
+        (Some(own), _) => Ok(own),
+        (None, asked) => stored.workspaces.iter().find(|workspace| asked.is_none_or(|asked| workspace.id == asked)).map(|workspace| workspace.id.clone()).ok_or_else(|| failure(StatusCode::NOT_FOUND, "no such workspace")),
+    }
+}
+
+async fn browse(app: &App, workspace: String, command: Value) -> Reply {
+    let browser = app.browser.clone();
+    let done = tokio::task::spawn_blocking(move || browser.command(&workspace, &command)).await.map_err(broken)?;
+    done.map(Json).map_err(|error| failure(if error.contains("needs the app window") { StatusCode::CONFLICT } else { StatusCode::BAD_REQUEST }, error))
+}
+
+async fn browser_state(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<BrowserQuery>) -> Reply {
+    browse(&app, browser_workspace(&app, &caller, query.workspace_id.as_deref())?, json!({ "action": "state" })).await
+}
+
+async fn browser_command(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<BrowserQuery>, Json(command): Json<Value>) -> Reply {
+    let workspace = browser_workspace(&app, &caller, command["workspaceId"].as_str().or(query.workspace_id.as_deref()))?;
+    browse(&app, workspace, command).await
+}
+
+async fn browser_snapshot(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<BrowserQuery>) -> Reply {
+    let workspace = browser_workspace(&app, &caller, query.workspace_id.as_deref())?;
+    browse(&app, workspace, json!({ "action": "snapshot", "maxChars": query.max_chars, "max": query.max })).await
+}
+
+async fn browser_screenshot(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<BrowserQuery>) -> Result<Response, Failure> {
+    let workspace = browser_workspace(&app, &caller, query.workspace_id.as_deref())?;
+    let browser = app.browser.clone();
+    let image = tokio::task::spawn_blocking(move || browser.screenshot(&workspace)).await.map_err(broken)?.map_err(|error| failure(StatusCode::BAD_REQUEST, error))?;
+    Ok(([(CONTENT_TYPE, "image/png")], image).into_response())
+}
+
+async fn pick_folder(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
+    if caller.0.is_some() {
+        return Err(failure(StatusCode::FORBIDDEN, "only the owner picks folders"));
+    }
+    let shell = app.tools.iter().find(|tool| tool.id == "shell").ok_or_else(|| failure(StatusCode::CONFLICT, "no shell on this machine"))?.program.clone();
+    let script = "Add-Type -AssemblyName System.Windows.Forms; $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }; $owner.Show(); $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($dialog.SelectedPath) }; $owner.Close()";
+    let output = tokio::task::spawn_blocking(move || {
+        let mut command = std::process::Command::new(shell);
+        command.args(["-NoProfile", "-STA", "-Command", script]).stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        command.output()
+    })
+    .await
+    .map_err(broken)?
+    .map_err(broken)?;
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok(Json(json!({ "path": (!path.is_empty()).then_some(path) })))
 }
 
 async fn accounts(State(app): State<App>) -> Json<Value> {
@@ -663,12 +792,13 @@ async fn delete_session(State(app): State<App>, Json(input): Json<SessionRef>) -
         return Err(failure(StatusCode::NOT_FOUND, "no such session"));
     }
     app.save(&stored).map_err(broken)?;
+    app.forget_history(&input.session_id);
     Ok(Json(json!({ "deleted": input.session_id })))
 }
 
 async fn resume_session(State(app): State<App>, Json(input): Json<SessionRef>) -> Reply {
     let record = app.record(&input.session_id)?;
-    if record.ended_at.is_none() {
+    if app.terminals.lock().unwrap().get(&record.id).is_some_and(|terminal| terminal.exit_code().is_none()) {
         return Err(failure(StatusCode::CONFLICT, "that session is still running"));
     }
     app.launch(&record, true)?;
@@ -680,21 +810,15 @@ async fn resume_session(State(app): State<App>, Json(input): Json<SessionRef>) -
     Ok(Json(app.describe(&record, &stored)))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AccountRef {
-    account_id: String,
-}
-
-async fn delete_account(State(app): State<App>, Json(input): Json<AccountRef>) -> Reply {
+async fn delete_account(State(app): State<App>, Json(input): Json<Change>) -> Reply {
     let mut stored = app.stored.lock().unwrap();
     let before = stored.accounts.len();
-    stored.accounts.retain(|account| account.id != input.account_id);
+    stored.accounts.retain(|account| account.id != input.id);
     if stored.accounts.len() == before {
         return Err(failure(StatusCode::NOT_FOUND, "no such account"));
     }
     app.save(&stored).map_err(broken)?;
-    Ok(Json(json!({ "deleted": input.account_id })))
+    Ok(Json(json!(stored.accounts)))
 }
 
 #[derive(Deserialize)]
@@ -787,7 +911,31 @@ async fn terminal_ws(State(app): State<App>, Extension(caller): Extension<Caller
     Ok(upgrade.on_upgrade(move |socket| attach(socket, terminal, history)))
 }
 
+static SIZE_OWNERS: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
+static NEXT_VIEWER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn own_size(terminal: &Arc<Terminal>, viewer: u64) -> bool {
+    let mut owners = SIZE_OWNERS.lock().unwrap();
+    let key = Arc::as_ptr(terminal) as usize;
+    *owners.entry(key).or_insert(viewer) == viewer
+}
+
 async fn attach(mut socket: WebSocket, terminal: Arc<Terminal>, history: Vec<u8>) {
+    let viewer = NEXT_VIEWER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    watch(&mut socket, &terminal, history, viewer).await;
+    SIZE_OWNERS.lock().unwrap().retain(|key, owner| *key != Arc::as_ptr(&terminal) as usize || *owner != viewer);
+}
+
+async fn watch(socket: &mut WebSocket, terminal: &Arc<Terminal>, history: Vec<u8>, viewer: u64) {
+    let mut wanted: Option<Resize> = None;
+    let typed = |terminal: &Arc<Terminal>, wanted: &Option<Resize>| {
+        let mut owners = SIZE_OWNERS.lock().unwrap();
+        if owners.insert(Arc::as_ptr(terminal) as usize, viewer) != Some(viewer) {
+            if let Some(size) = wanted {
+                let _ = terminal.resize(size.cols, size.rows);
+            }
+        }
+    };
     let mut live = terminal.subscribe();
     for bytes in [history, terminal.snapshot_formatted()] {
         if socket.send(Message::Binary(bytes.into())).await.is_err() {
@@ -802,10 +950,21 @@ async fn attach(mut socket: WebSocket, terminal: Arc<Terminal>, history: Vec<u8>
                 Err(_) => return,
             },
             input = socket.recv() => match input {
-                Some(Ok(Message::Binary(bytes))) => if terminal.write(&bytes).is_err() { return },
+                Some(Ok(Message::Binary(bytes))) => {
+                    typed(terminal, &wanted);
+                    if terminal.write(&bytes).is_err() { return }
+                }
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<Resize>(&text) {
-                    Ok(size) => { let _ = terminal.resize(size.cols, size.rows); }
-                    Err(_) => if terminal.write(text.as_bytes()).is_err() { return },
+                    Ok(size) => {
+                        if own_size(terminal, viewer) {
+                            let _ = terminal.resize(size.cols, size.rows);
+                        }
+                        wanted = Some(size);
+                    }
+                    Err(_) => {
+                        typed(terminal, &wanted);
+                        if terminal.write(text.as_bytes()).is_err() { return }
+                    }
                 },
                 Some(Ok(_)) => {}
                 _ => return,
@@ -831,6 +990,14 @@ fn router(app: App) -> Router {
         .route("/v1/sessions/rename", post(rename_session))
         .route("/v1/sessions/resume", post(resume_session))
         .route("/v1/accounts/delete", post(delete_account))
+        .route("/v1/accounts/rename", post(rename_account))
+        .route("/v1/workspaces/delete", post(delete_workspace))
+        .route("/v1/workspaces/rename", post(rename_workspace))
+        .route("/v1/terminal/history", get(history))
+        .route("/v1/pick-folder", post(pick_folder))
+        .route("/v1/browser", get(browser_state).post(browser_command))
+        .route("/v1/browser/snapshot", get(browser_snapshot))
+        .route("/v1/browser/screenshot", get(browser_screenshot))
         .route("/v1/notify", post(delivery::notify))
         .route("/v1/sessions/delete", post(delete_session))
         .route("/v1/terminals", get(terminals))
@@ -1045,7 +1212,7 @@ mod tests {
         assert_eq!(call(&app, "POST", "/v1/sessions", "owner", json!({ "agentId": "shell" })).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(call(&app, "POST", "/v1/sessions/rename", "owner", json!({ "sessionId": "nope", "name": "X" })).await.0, StatusCode::NOT_FOUND);
         assert_eq!(call(&app, "POST", "/v1/sessions/resume", "owner", json!({ "sessionId": "nope" })).await.0, StatusCode::NOT_FOUND);
-        assert_eq!(call(&app, "POST", "/v1/accounts/delete", "owner", json!({ "accountId": "nope" })).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "POST", "/v1/accounts/delete", "owner", json!({ "id": "nope" })).await.0, StatusCode::NOT_FOUND);
         assert_eq!(call(&app, "OPTIONS", "/v1/state", "", Value::Null).await.0, StatusCode::NO_CONTENT);
         let (status, saved) = call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "MiniPC", "url": "http://192.168.1.4:8870", "token": "secret" }])).await;
         assert_eq!((status, saved[0]["name"].as_str()), (StatusCode::OK, Some("MiniPC")), "{saved}");
