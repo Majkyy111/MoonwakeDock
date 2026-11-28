@@ -10,6 +10,8 @@ use std::{
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const NAME: &str = "MoonwakeDock";
 const EXE: &str = "MoonwakeDock.exe";
+const LOADER: &str = "WebView2Loader.dll";
+const LOADER_BYTES: &[u8] = include_bytes!("../assets/WebView2Loader.dll");
 const HKCU: isize = 0x8000_0001_u32 as i32 as isize;
 const KEY_WRITE: u32 = 0x20006;
 const TEXT: u32 = 1;
@@ -110,6 +112,10 @@ pub fn install(places: &Places, source: &Path) -> io::Result<PathBuf> {
     if source != exe {
         stop_running(&exe)?;
         fs::copy(source, &exe)?;
+    }
+    let loader = places.program_dir.join(LOADER);
+    if fs::read(&loader).ok().as_deref() != Some(LOADER_BYTES) {
+        fs::write(&loader, LOADER_BYTES)?;
     }
     powershell(&format!("$link = (New-Object -ComObject WScript.Shell).CreateShortcut({}); $link.TargetPath = {exe}; $link.WorkingDirectory = {}; $link.IconLocation = {exe}; $link.Save()", quoted(&places.shortcut()), quoted(&places.program_dir), exe = quoted(&exe)))?;
     let shown = exe.display().to_string();
@@ -221,6 +227,7 @@ mod tests {
 
         let exe = install(&places, &source).unwrap();
         assert_eq!((exe.clone(), fs::read(&exe).unwrap()), (places.program_dir.join("MoonwakeDock.exe"), b"new build".to_vec()));
+        assert_eq!(fs::read(places.program_dir.join(LOADER)).unwrap(), LOADER_BYTES);
         assert!(fs::metadata(places.shortcut()).unwrap().len() > 100);
         let value = |name: &str| read_text(&places.uninstall_key, name).unwrap_or_else(|| panic!("{name} is missing"));
         assert_eq!((value("DisplayName"), value("DisplayVersion"), value("DisplayIcon")), ("MoonwakeDock".to_owned(), VERSION.to_owned(), exe.display().to_string()));

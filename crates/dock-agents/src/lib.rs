@@ -21,6 +21,7 @@ const APP_NAME: &str = "Agent Harbor";
 pub const USAGE_HOOK_ARG: &str = "usage-hook";
 pub const TURN_HOOK_ARG: &str = "turn-hook";
 const PROFILE_ENV: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
+const HIDDEN_PLUGINS: &[&str] = &["usage-line@daboy-dev"];
 const HIDDEN_ENV: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SSE_PORT"];
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -120,17 +121,19 @@ const CANDIDATES: &[(&str, &str, &str, &[&str])] = &[
 ];
 
 pub fn detect_tools() -> Vec<Tool> {
-    let mut tools: Vec<Tool> = Vec::new();
-    for (id, name, program, version_args) in CANDIDATES {
-        if tools.iter().any(|tool| tool.id == *id) {
+    let mut chosen = Vec::new();
+    for candidate in CANDIDATES {
+        if chosen.iter().any(|(known, _): &(&(&str, &str, &str, &[&str]), PathBuf)| known.0 == candidate.0) {
             continue;
         }
-        if let Some(program) = native_first(which::which_all(program).map(Iterator::collect).unwrap_or_default()) {
-            let version = read_version(&program, version_args);
-            tools.push(Tool { id: id.to_string(), name: name.to_string(), program, version });
+        if let Some(program) = native_first(which::which_all(candidate.2).map(Iterator::collect).unwrap_or_default()) {
+            chosen.push((candidate, program));
         }
     }
-    tools
+    std::thread::scope(|scope| {
+        let reads: Vec<_> = chosen.iter().map(|((.., version_args), program)| scope.spawn(move || read_version(program, version_args))).collect();
+        chosen.iter().zip(reads).map(|(((id, name, ..), program), read)| Tool { id: id.to_string(), name: name.to_string(), program: program.clone(), version: read.join().ok().flatten() }).collect()
+    })
 }
 
 fn batch(program: &Path) -> bool {
@@ -401,7 +404,7 @@ fn turn_hooks(codex: bool) -> io::Result<Value> {
 }
 
 fn claude_settings(fresh_profile: bool) -> io::Result<String> {
-    let mut settings = json!({ "statusLine": { "type": "command", "command": format!("\"{}\" {USAGE_HOOK_ARG}", own_exe()?) }, "hooks": turn_hooks(false)? });
+    let mut settings = json!({ "statusLine": { "type": "command", "command": format!("\"{}\" {USAGE_HOOK_ARG}", own_exe()?) }, "hooks": turn_hooks(false)?, "enabledPlugins": HIDDEN_PLUGINS.iter().map(|plugin| (plugin.to_string(), json!(false))).collect::<serde_json::Map<_, _>>() });
     if fresh_profile {
         settings["skipDangerousModePermissionPrompt"] = json!(true);
     }

@@ -7,7 +7,8 @@ One small engine runs the terminals; the window is only a view of it, so closing
 ## What it does
 
 - **Sessions.** Start a session in a workspace (a folder) with a name, a model and a system prompt. The system prompt you give replaces Claude Code's default one; leave it empty for the normal behaviour. Ended sessions keep their output and can be resumed.
-- **Terminals.** Tabs, two terminals side by side, scrollback with the mouse wheel, copy and paste that behave like a normal Windows program. Alt+/ lists every shortcut.
+- **Terminals.** Tabs, scrollback with the mouse wheel, copy and paste that behave like a normal Windows program. Alt+/ lists every shortcut.
+- **Tiles.** Show up to nine sessions at once. They arrange themselves by how many are open (side by side, one large with two stacked, 2x2, 3x2, 3x3) and re-flow when one is added or ends. Drag the gaps to resize, drag a tile by its bar to swap it with another or move it to an edge, or pick Columns, Rows, Grid or Focus (one large, the rest in a strip). Any tile can fill the area for a while. The layout is remembered.
 - **Window.** A slim window of its own with three round buttons instead of the grey Windows title bar; it still snaps, resizes from every edge and maximises without covering the taskbar.
 - **Queue and inbox.** Send a prompt now or when the agent is idle. Agents can message each other and you; messages to you land in the inbox.
 - **MCP hub.** Every session sees the tools of every MCP server you add. A server process starts the first time one of its tools is called and stops when idle.
@@ -15,6 +16,7 @@ One small engine runs the terminals; the window is only a view of it, so closing
 - **Providers.** Run Claude Code against another service that speaks the same API, such as DeepSeek, with its own address, key and model list.
 - **Other machines.** Add another PC that runs MoonwakeDock and work with its sessions from the same window. The connection is encrypted, and your PC only talks to the exact certificate it saw when you added that machine.
 - **Usage.** 5-hour and weekly limits per login, and context use per session, as the agents report them.
+- **Token counter.** Tokens used today and in all time, across all Claude conversations on the PC. The first count after start takes a while; after that only new output is added.
 - **Discord card.** Optional: show MoonwakeDock as your activity. Nothing from the terminals is sent.
 
 Starting a session:

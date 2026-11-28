@@ -88,6 +88,14 @@
   .acct { display: grid; gap: 5px; padding: 8px 11px; border-radius: var(--control); background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px var(--line); }
   .acct b { color: var(--text-2); font-size: 12px; font-weight: 600; }
   .acct small { color: var(--text-3); font-size: 11.5px; }
+  .tokens { grid-template-columns: 1fr 1fr; gap: 0; padding: 10px 4px; background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 60%), rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--line)), inset 0 1px 0 rgba(255,255,255,.1); }
+  .tokens .stat { display: grid; gap: 1px; padding: 0 10px; cursor: default; }
+  .tokens .stat + .stat { box-shadow: inset 1px 0 0 var(--line); }
+  .tokens strong { font-size: 24px; line-height: 1.1; font-weight: 700; letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--text); }
+  .tokens .stat:first-child strong { color: color-mix(in srgb, var(--accent) 55%, #fff); }
+  .tokens .stat small { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; }
+  .tokens .counting { grid-column: span 2; padding: 4px 10px; animation: breathe 1.6s ease-in-out infinite; }
+  @keyframes breathe { 50% { opacity: .45; } }
   .meter { display: grid; grid-template-columns: 32px 1fr 30px; gap: 8px; align-items: center; }
   .meter .num { text-align: right; font-variant-numeric: tabular-nums; }
   .track { height: 5px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; }
@@ -106,6 +114,9 @@
   .web:hover { background: var(--fill); }
   .web svg { width: 14px; height: 14px; flex: none; color: var(--accent); }
   .web .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar .webkey svg, .tile .globe svg { width: 13px; height: 13px; vertical-align: -2px; }
+  .bar .webkey.on { color: var(--accent); }
+  .tile .globe { flex: none; color: var(--accent); }
   .web .alarm { flex: none; padding: 0 7px; border-radius: 999px; background: var(--alarm); color: #fff; font-weight: 650; font-size: 11px; }
   .web .x { opacity: 0; transition: opacity var(--fast); }
   .web:hover .x { opacity: 1; }
@@ -431,7 +442,7 @@ let here = localStorage.getItem("dockMachine") || LOCAL;
 const at = () => machines.get(here) || machines.get(LOCAL);
 const saved = JSON.parse(localStorage.getItem("dockLayout") || "{}");
 let tabs = saved.tabs || [], tiles = saved.tiles || (saved.panes || []).filter(Boolean), focus = saved.focus || 0, arrange = saved.arrange || "auto", zoomed = saved.zoomed || null, custom = saved.custom || {};
-let arranged = { plan: { cols: 1, rows: 1, slots: [] }, order: [], key: "", reading: [] }, sizing = false;
+let reAdd = null, arranged = { plan: { cols: 1, rows: 1, slots: [] }, order: [], key: "", reading: [] }, sizing = false;
 const tileFrames = new Map();
 let inbox = JSON.parse(localStorage.getItem("dockInbox") || "[]"), inboxSeen = Number(localStorage.getItem("dockInboxSeen") || 0);
 const open = new Map(), lastState = new Map(), unfolded = new Set();
@@ -852,6 +863,7 @@ function bars(animate) {
     if (!session.live && session.endedReason) bar.append(Object.assign(node("span", "fact", session.endedReason), { title: session.endedReason }));
     if (open.get(session.sessionId)?.selected) bar.append(node("span", "hint", "prompt selected: Backspace clears it"));
     if (!session.live) bar.append(button("Resume", guard(() => resume(session)), "primary"));
+    bar.append(...webButton(session));
     if (tiles.length > 1) bar.append(Object.assign(button("", () => zoom(id), "x zoom"), { innerHTML: ZOOM_ICON, title: zoomed ? "Back to all tiles (or double-click the bar)" : "Show only this terminal (or double-click the bar)" }));
     bar.append(Object.assign(button("×", guard(() => endSession(session)), "x"), { title: session.live ? "End this session" : "Delete this session and its history" }));
   }
@@ -867,11 +879,26 @@ function sessionRow(session) {
 }
 
 const browserOf = (machine, space) => machine.browsers.get(space.id);
-const webDo = guard(async (space, action) => {
-  if (action === "show" && !browserOf(at(), space)?.open) await api("/v1/browser", { workspaceId: space.id, action: "navigate", url: "about:blank" });
-  await api("/v1/browser", { workspaceId: space.id, action });
+const webDo = guard(async (space, action, machine = at()) => {
+  if (action === "show" && !browserOf(machine, space)?.open) await api("/v1/browser", { workspaceId: space.id, action: "navigate", url: "about:blank" }, machine);
+  await api("/v1/browser", { workspaceId: space.id, action }, machine);
   await browsers();
 });
+const spaceOf = (session) => homeOf(session).spaces.find((space) => space.id === session.workspaceId);
+function webButton(session) {
+  const machine = homeOf(session), space = spaceOf(session), state = space && browserOf(machine, space);
+  if (!space) return [];
+  const made = Object.assign(button("", () => webDo(space, state?.open && state.visible ? "hide" : "show", machine), "x webkey"), { innerHTML: GLOBE, title: state?.open ? `${state.visible ? "Hide" : "Show"} the browser of ${space.name}` : `Open the browser of ${space.name}` });
+  made.classList.toggle("on", !!state?.open);
+  return [made];
+}
+function trouble(machine) {
+  const problem = machine.problem || "", again = ["Add it again", () => { reAdd = machine.id; settings("Machines"); }];
+  if (/certificate changed/i.test(problem)) return [`${machine.name} now shows a different certificate. If MoonwakeDock was reinstalled there, compare its new fingerprint and add it again; if not, do not trust it.`, ...again];
+  if (/no fingerprint/i.test(problem)) return [`${machine.name} was added before fingerprints existed. Add it again so this PC can check who it talks to.`, ...again];
+  if (/token is wrong/i.test(problem)) return [`${machine.name} refused the stored token. Add it again with the token from that PC.`, ...again];
+  return [`${machine.name} does not answer. It is tried again every few seconds.`, "Try now", () => { machine.checked = 0; refresh(); }];
+}
 function webRows(machine, space) {
   const state = browserOf(machine, space);
   if (!state?.open) return [];
@@ -899,14 +926,14 @@ function drawChrome() {
   where.replaceChildren(...[...machines.values()].map((one) => {
     const pick = button("", () => { here = one.id; localStorage.setItem("dockMachine", here); drawn = ""; drawChrome(); mail(); }, one.id === here ? "on" : "");
     pick.append(node("span", "dot " + (one.online ? "waiting" : "")), one.name);
-    pick.title = one.online ? one.url || "this computer" : `${one.name} does not answer`;
+    pick.title = one.online ? one.url || "this computer" : trouble(one)[0];
     return pick;
   }));
   $("placeName").textContent = machine.id === LOCAL ? "agents on this PC" : `agents on ${machine.name}`;
   $("addSpace").disabled = !machine.online;
   tree.replaceChildren();
   if (!machine.online) tree.append(machine.id === LOCAL ? card("The MoonwakeDock engine on this PC does not answer. It is tried again every few seconds.", "Try now", () => refresh())
-    : card(`${machine.name} does not answer. It is tried again every few seconds.`, "Machines", () => settings("Machines")));
+    : card(...trouble(machine)));
   for (const space of machine.online ? machine.spaces : []) {
     const head = node("div", "space"), mine = machine.sessions.filter((one) => one.workspaceId === space.id);
     const running = mine.filter((one) => one.live), ended = mine.filter((one) => !one.live).sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0));
@@ -953,11 +980,19 @@ function drawChrome() {
 }
 
 function board() {
-  const others = everyone().filter((one) => one.live && !tiles.includes(one.sessionId)).sort((a, b) => !!b.needsUser - !!a.needsUser), roomy = tiles.length <= 1 && innerWidth >= ROOMY_WIDTH && (others.length > 0 || inbox.length > 0), box = $("board");
+  const others = everyone().filter((one) => one.live && !tiles.includes(one.sessionId)).sort((a, b) => !!b.needsUser - !!a.needsUser), roomy = tiles.length === 1 && innerWidth >= ROOMY_WIDTH, box = $("board");
   box.hidden = !roomy;
   if (!roomy) return;
   const idle = (seconds) => (seconds < 90 ? "output just now" : seconds < 5400 ? `quiet for ${Math.round(seconds / 60)} min` : `quiet for ${Math.round(seconds / 3600)} h`);
-  box.replaceChildren(node("h4", "", others.length ? "Other sessions" : "No other sessions"), ...others.map((one) => {
+  const focused = byId(tiles[focus]), space = focused && spaceOf(focused), web = space && browserOf(homeOf(focused), space);
+  box.replaceChildren();
+  if (space) {
+    const tile = node("div", "tile"), top = node("div", "top"), active = web?.open && (web.tabs.find((tab) => tab.active) || web.tabs[0]);
+    top.append(Object.assign(node("span", "globe"), { innerHTML: GLOBE }), node("b", "", `Browser \u00b7 ${space.name}`));
+    tile.append(top, node("small", "", web?.open ? `${active?.title || active?.url || "blank page"} \u00b7 ${web.visible ? "shown" : "hidden"}` : "Not open"));
+    box.append(node("h4", "", "This workspace"), press(tile, () => webDo(space, web?.open && web.visible ? "hide" : "show", homeOf(focused)), web?.open ? `Click to ${web.visible ? "hide" : "show"} it` : "Click to open it"));
+  }
+  box.append(node("h4", "", others.length ? "Other sessions" : "No other sessions"), ...others.map((one) => {
     const state = stateOf(one), tile = node("div", "tile" + (state === "needs" ? " needs" : "")), top = node("div", "top");
     top.append(node("span", "dot " + state), node("b", "", one.name), node("span", "model", shortModel(one)));
     tile.append(top, node("small", state === "needs" ? "needs" : "", state === "needs" ? "needs you" : `${STATE_TEXT[state]} \u00b7 ${idle(one.secondsSinceOutput || 0)}`),
@@ -1083,12 +1118,24 @@ function usageCard() {
     if (window?.resets_at) row.title = `resets ${new Date(window.resets_at * 1000).toLocaleString()}`;
     return row;
   };
-  $("usage").replaceChildren(...[...groups].map(([name, usage]) => {
+  const tokens = machine.usage?.tokens, counted = node("div", "acct tokens");
+  if (tokens) counted.append(...(tokens.today || tokens.total ? [["Today", tokens.today], ["All time", tokens.total]].map(([label, count]) => {
+    const made = Object.assign(node("div", "stat"), { title: `${count.toLocaleString()} tokens ${label === "Today" ? "today" : "in all Claude conversations on this PC"}` });
+    made.append(node("strong", "", shortCount(count)), node("small", "", label));
+    return made;
+  }) : [node("small", "counting", "Counting tokens...")]));
+  $("usage").replaceChildren(...(tokens ? [counted] : []), ...[...groups].map(([name, usage]) => {
     const made = node("div", "acct"), limits = usage.rate_limits || {};
     made.append(node("b", "", name), ...(limits.five_hour || limits.seven_day ? [meter("5h", limits.five_hour), meter("week", limits.seven_day)] : [node("small", "", "No limits reported yet")]));
     return made;
   }));
-  if (!groups.size) $("usage").textContent = machine.online ? "Usage shows here once an agent reports it." : "";
+  if (!groups.size && !tokens && machine.online) $("usage").append("Usage shows here once an agent reports it.");
+}
+function shortCount(count) {
+  const units = ["", "K", "M", "B", "T"];
+  let unit = 0;
+  while (count >= 999.5 && unit < units.length - 1) { count /= 1000; unit++; }
+  return unit ? `${count >= 100 ? Math.round(count) : count.toFixed(1).replace(/\.0$/, "")}${units[unit]}` : String(count);
 }
 
 const stateName = (delivery) => (typeof delivery.state === "string" ? delivery.state : Object.keys(delivery.state)[0]);
@@ -1135,10 +1182,10 @@ async function pull(machine) {
   try {
     const [sessions, spaces] = await Promise.all([api("/v1/agents", null, machine), api("/v1/workspaces", null, machine)]);
     if (!machine.tools.length) machine.tools = (await api("/v1/launch-options", null, machine)).sort((a, b) => (b.agentId === "claude") - (a.agentId === "claude"));
-    Object.assign(machine, { sessions: sessions.map((one) => ({ ...one, machine: machine.id })), spaces, online: true });
+    Object.assign(machine, { sessions: sessions.map((one) => ({ ...one, machine: machine.id })), spaces, online: true, problem: "" });
   } catch (error) {
     if (machine.online && machine.id === LOCAL) note(error.message);
-    machine.online = false;
+    Object.assign(machine, { online: false, problem: error.message });
   }
 }
 async function refresh() {
@@ -1335,10 +1382,10 @@ async function machinesPart(body) {
   const warn = node("p", "bad"), list = node("div", "rows"), editor = Object.assign(node("div"), { id: "editor" }), local = machines.get(LOCAL), mine = await api("/v1/settings", {}, local);
   let known = await api("/v1/machines", null, local);
   const save = async (next) => { known = await api("/v1/machines", next, local); await loadMachines(); await refresh(); drawn = ""; drawChrome(); editor.replaceChildren(); draw(); };
-  const edit = (machine) => {
+  const edit = (machine, again) => {
     const name = typed("Name, for example MiniPC", machine?.name), url = typed("Address, for example https://192.168.1.4:8870", machine?.url), key = Object.assign(typed(machine ? "Leave empty to keep the stored token" : "Owner token of that machine"), { type: "password" });
     const print = node("p", "print"), actions = node("div", "adder");
-    let fingerprint = machine?.fingerprint || "", checked = machine?.url || "";
+    let fingerprint = again ? "" : machine?.fingerprint || "", checked = again ? "" : machine?.url || "";
     const show = () => print.replaceChildren(...(fingerprint ? [node("code", "", fingerprint), node("span", "", "compare with Settings > Machines on that PC")] : [node("span", "", checked.startsWith("http://") ? "A plain local address (for trials) has no fingerprint." : "Its fingerprint shows here once the address answers.")]));
     const probe = async () => {
       const address = url.value.trim().replace(/\/+$/, "");
@@ -1360,16 +1407,20 @@ async function machinesPart(body) {
     }), "primary"), button("Cancel", () => editor.replaceChildren()));
     editor.replaceChildren(field("Name", name), field("Address", url), print, field("Token", key), actions);
     show();
-    name.focus();
+    if (again) { act(warn, probe); key.focus(); } else name.focus();
   };
   const draw = () => {
     list.replaceChildren(line("This PC", "this computer"), ...known.map((one) => {
-      const made = line(one.name, `${one.url} \u00b7 ${one.fingerprint ? "fingerprint " + one.fingerprint : "no fingerprint yet: edit and save it again"} \u00b7 ${machines.get(one.id)?.online ? "online" : "offline"}`, button("Edit", () => edit(one)),
+      const live = machines.get(one.id), fix = live && !live.online && trouble(live);
+      const made = line(one.name, `${one.url} \u00b7 ${one.fingerprint ? "fingerprint " + one.fingerprint : "no fingerprint yet"} \u00b7 ${live?.online ? "online" : fix ? fix[0] : "offline"}`, ...(fix ? [button(fix[1], fix[1] === "Try now" ? () => act(warn, async () => { live.checked = 0; await refresh(); draw(); }) : () => edit(one, true), "primary")] : []), button("Edit", () => edit(one)),
         button("Remove", () => act(warn, async () => { if (await ask(`Remove ${one.name}?`, { text: "It only leaves this list. Nothing on that machine changes.", yes: "Remove" })) await save(known.filter((other) => other.id !== one.id)); })));
       made.prepend(node("span", "dot " + (machines.get(one.id)?.online ? "waiting" : "")));
       return made;
     }));
     list.firstChild.prepend(node("span", "dot waiting"));
+    const wanted = known.find((one) => one.id === reAdd);
+    reAdd = null;
+    if (wanted) edit(wanted, true);
   };
   body.append(node("p", "", "Other computers that run MoonwakeDock. This PC connects to each one encrypted and checks its fingerprint, so nothing else can stand in for it. The token is the owner token from that machine (token.txt in its data folder)."), node("p", "hintline", "Agents on this PC can message agents on the machines listed here."), list, button("Add a machine", () => edit(null)), editor);
   body.append(node("h3", "sub", "This PC"));

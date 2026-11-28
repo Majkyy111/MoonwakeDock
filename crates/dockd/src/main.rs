@@ -32,7 +32,7 @@ mod tls;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -46,6 +46,7 @@ const OWNER_ONLY: [&str; 14] = ["/v1/machines/probe", "/v1/workspaces", "/v1/wor
 const HISTORY_BYTES: usize = 4 << 20;
 const LISTING_WAIT: Duration = Duration::from_secs(2);
 const BROWSER_CHECK_TICKS: u64 = 30;
+const TOKEN_TICKS: u64 = 15;
 const PORT: u16 = 8870;
 const BROWSER_IDLE: Duration = Duration::from_secs(900);
 const MCP_IDLE: Duration = Duration::from_secs(90);
@@ -215,9 +216,11 @@ struct App {
     tools: Arc<Vec<Tool>>,
     stored: Arc<Mutex<Stored>>,
     terminals: Arc<Mutex<BTreeMap<String, Arc<Terminal>>>>,
+    resuming: Arc<Mutex<BTreeSet<String>>>,
     queue: Arc<Mutex<dock_queue::Queue>>,
     hub: Arc<dock_mcp::Hub>,
-    presence: Arc<Mutex<Option<(Presence, TokenCount)>>>,
+    presence: Arc<Mutex<Option<Presence>>>,
+    tokens: Arc<(Mutex<TokenCount>, Mutex<Totals>)>,
     browser: Arc<dock_browser::Browser>,
 }
 
@@ -256,30 +259,46 @@ impl App {
             tools: Arc::new(detect_tools()),
             stored: Arc::new(Mutex::new(stored)),
             terminals: Arc::default(),
+            resuming: Arc::default(),
             hub: Arc::new(dock_mcp::Hub::new(data_dir.join("mcp-cache"), MCP_IDLE)),
             presence: Arc::default(),
+            tokens: {
+                let mut count = TokenCount::open(data_dir.join("tokens.json"));
+                let totals = count.scan(&[]);
+                Arc::new((Mutex::new(count), Mutex::new(totals)))
+            },
             browser: Arc::new(dock_browser::Browser::new(Box::new(shell::BrowserHost))),
             queue: Arc::new(Mutex::new(fs::read(data_dir.join("queue.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())),
         };
         app.hub.set_servers(app.stored.lock().unwrap().mcp_servers.clone());
         let open: Vec<SessionRecord> = app.stored.lock().unwrap().sessions.iter().filter(|session| session.ended_at.is_none()).cloned().collect();
-        let lost: Vec<(String, String)> = open
-            .iter()
-            .filter_map(|record| {
-                let why = if resume { format!("could not restart: {}", app.launch(record, true).err()?.1["error"].as_str().unwrap_or_default()) } else { "not restarted: resume was switched off".to_owned() };
-                Some((record.id.clone(), why))
-            })
-            .collect();
-        let mut stored = app.stored.lock().unwrap();
-        for session in stored.sessions.iter_mut() {
-            if let Some((_, why)) = lost.iter().find(|(id, _)| *id == session.id) {
-                session.ended_at = Some(now());
-                session.ended_reason = Some(why.clone());
+        if !resume {
+            for record in &open {
+                app.give_up(&record.id, "not restarted: resume was switched off".into());
             }
+            return Ok(app);
         }
-        app.save(&stored)?;
-        drop(stored);
+        app.resuming.lock().unwrap().extend(open.iter().map(|record| record.id.clone()));
+        for record in open {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let launched = app.launch(&record, true);
+                app.resuming.lock().unwrap().remove(&record.id);
+                if let Err(problem) = launched {
+                    app.give_up(&record.id, format!("could not restart: {}", problem.1["error"].as_str().unwrap_or_default()));
+                }
+            });
+        }
         Ok(app)
+    }
+
+    fn give_up(&self, id: &str, why: String) {
+        let mut stored = self.stored.lock().unwrap();
+        if let Some(session) = stored.sessions.iter_mut().find(|session| session.id == id) {
+            session.ended_at = Some(now());
+            session.ended_reason = Some(why);
+        }
+        let _ = self.save(&stored);
     }
 
     fn launch(&self, record: &SessionRecord, resume: bool) -> Result<(), Failure> {
@@ -355,6 +374,21 @@ impl App {
         let _ = fs::remove_file(file);
     }
 
+    fn count_tokens(&self) {
+        let mut roots: Vec<PathBuf> = self.stored.lock().unwrap().accounts.iter().map(|account| account.profile_dir.clone()).collect();
+        roots.extend(env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".claude")));
+        roots.extend(fs::read_dir(self.data_dir.join("providers")).into_iter().flatten().flatten().map(|entry| entry.path()));
+        roots.sort();
+        roots.dedup();
+        let mut transcripts = Vec::new();
+        for root in roots {
+            transcripts_under(&root.join("projects"), &mut transcripts);
+        }
+        let Ok(mut count) = self.tokens.0.try_lock() else { return };
+        let totals = count.scan(&transcripts);
+        *self.tokens.1.lock().unwrap() = totals;
+    }
+
     fn save_queue(&self) -> io::Result<()> {
         let pending = self.data_dir.join("queue.tmp");
         fs::write(&pending, serde_json::to_vec(&*self.queue.lock().unwrap())?)?;
@@ -402,7 +436,7 @@ impl App {
             "workspaceFolder": workspace.map(|workspace| &workspace.folder),
             "workingFolder": session.working_folder,
             "live": running.is_some(),
-            "status": if working { "working" } else { "waiting" },
+            "status": if running.is_none() && self.resuming.lock().unwrap().contains(&session.id) { "resuming" } else if working { "working" } else { "waiting" },
             "secondsSinceOutput": idle,
             "needsUser": running.is_some_and(|terminal| needs_user(&terminal.screen_text())),
             "conversationTitle": running.and_then(|terminal| terminal.title()),
@@ -438,15 +472,14 @@ impl App {
             let live: Vec<Value> = stored.sessions.iter().map(|session| self.describe(session, &stored)).filter(|session| session["live"] == true).collect();
             let count = |status: &str| live.iter().filter(|session| session["status"] == status).count();
             let working = count("working");
-            (format!("{working} agent{} working", if working == 1 { "" } else { "s" }), count("waiting"), stored.sessions.iter().filter_map(|session| session.transcript.clone()).collect::<Vec<_>>())
+            (format!("{working} agent{} working", if working == 1 { "" } else { "s" }), count("waiting"))
         });
         drop(stored);
         let mut presence = self.presence.lock().unwrap();
         match card {
-            Some((details, waiting, transcripts)) => {
-                let (card, tokens) = presence.get_or_insert_with(|| (Presence::start(DISCORD_APP, Some(("dock", APP_NAME))), TokenCount::open(self.data_dir.join("tokens.json"))));
-                let Totals { today, total } = tokens.scan(&transcripts);
-                card.set(&details, &format!("{waiting} waiting · {} tokens · {} total", short(today), short(total)));
+            Some((details, waiting)) => {
+                let Totals { today, total } = *self.tokens.1.lock().unwrap();
+                presence.get_or_insert_with(|| Presence::start(DISCORD_APP, Some(("dock", APP_NAME)))).set(&details, &format!("{waiting} waiting · {} tokens · {} total", short(today), short(total)));
             }
             None => *presence = None,
         }
@@ -840,6 +873,7 @@ async fn mcp_stream(State(app): State<App>, Extension(caller): Extension<Caller>
 }
 
 async fn usage(State(app): State<App>) -> Json<Value> {
+    let Totals { today, total } = *app.tokens.1.lock().unwrap();
     let stored = app.stored.lock().unwrap();
     let sessions: Vec<Value> = stored
         .sessions
@@ -847,7 +881,7 @@ async fn usage(State(app): State<App>) -> Json<Value> {
         .filter(|session| session.ended_at.is_none())
         .filter_map(|session| Some(json!({ "sessionId": session.id, "name": session.name, "accountId": session.account_id, "usage": app.usage(&session.id)? })))
         .collect();
-    Json(json!({ "sessions": sessions }))
+    Json(json!({ "sessions": sessions, "tokens": { "today": today, "total": total } }))
 }
 
 async fn attention(State(app): State<App>) -> Json<Value> {
@@ -951,7 +985,7 @@ async fn delete_session(State(app): State<App>, Json(input): Json<SessionRef>) -
 
 async fn resume_session(State(app): State<App>, Json(input): Json<SessionRef>) -> Reply {
     let record = app.record(&input.session_id)?;
-    if app.terminals.lock().unwrap().get(&record.id).is_some_and(|terminal| terminal.exit_code().is_none()) {
+    if app.resuming.lock().unwrap().contains(&record.id) || app.terminals.lock().unwrap().get(&record.id).is_some_and(|terminal| terminal.exit_code().is_none()) {
         return Err(failure(StatusCode::CONFLICT, "that session is still running"));
     }
     app.launch(&record, true)?;
@@ -1133,6 +1167,17 @@ async fn type_line(terminal: &Terminal, text: &str) -> io::Result<()> {
     terminal.write(b"\r")
 }
 
+fn transcripts_under(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => transcripts_under(&path, found),
+            Ok(_) if path.extension().is_some_and(|extension| extension == "jsonl") => found.push(path),
+            _ => {}
+        }
+    }
+}
+
 fn router(app: App) -> Router {
     Router::new()
         .route("/v1", get(index))
@@ -1273,6 +1318,10 @@ async fn serve(listener: std::net::TcpListener, token: &str, address: &str, data
             for tick in 1u64.. {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 app.upkeep();
+                if tick % TOKEN_TICKS == 1 {
+                    let app = app.clone();
+                    tokio::task::spawn_blocking(move || app.count_tokens());
+                }
                 if tick % BROWSER_CHECK_TICKS == 0 {
                     let browser = app.browser.clone();
                     tokio::task::spawn_blocking(move || browser.close_idle(BROWSER_IDLE));
@@ -1366,7 +1415,13 @@ mod tests {
 
         app.terminal(&id).unwrap().kill();
         let restarted = App::open("owner", "http://127.0.0.1:1", data.path(), true).unwrap();
-        let (_, back) = call(&restarted, "GET", "/v1/me", &token, Value::Null).await;
+        let started = Instant::now();
+        let mut back = call(&restarted, "GET", "/v1/me", &token, Value::Null).await.1;
+        assert!(back["status"] == "resuming" || back["live"] == true, "{back}");
+        while back["live"] != true && started.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            back = call(&restarted, "GET", "/v1/me", &token, Value::Null).await.1;
+        }
         assert_eq!((back["name"].as_str(), back["live"].as_bool(), back["endedAt"].is_null()), (Some("Stayer"), Some(true), true));
         assert!(!restarted.turn_file(&id).exists());
         assert_eq!(call(&restarted, "GET", "/v1/skills", "owner", Value::Null).await.1, json!([skill]));
