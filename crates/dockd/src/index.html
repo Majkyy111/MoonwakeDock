@@ -53,8 +53,10 @@
   #side { grid-area: side; display: flex; flex-direction: column; min-height: 0; }
   #brand { padding: 14px 16px 10px; font-size: 16px; font-weight: 700; letter-spacing: -.02em; }
   #brand small { display: block; color: var(--text-3); font-size: 11.5px; font-weight: 400; letter-spacing: 0; }
-  #tree { flex: 1; overflow-y: auto; padding: 0 8px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
-  .space { display: flex; align-items: center; gap: 6px; padding: 12px 4px 4px 8px; color: var(--text-3); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; }
+  #tree { flex: 1; overflow-y: auto; padding: 0 8px; }
+  .space, #board h4, #drawer h4 { color: var(--text-3); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; }
+  #tree, #board, #drawer .list, #setBody { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  .space { display: flex; align-items: center; gap: 6px; padding: 12px 4px 4px 8px; }
   .space span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .space .x:hover { color: var(--text); }
   .space .x.dots { font-size: 15px; font-weight: 700; }
@@ -105,6 +107,7 @@
   .fold.on::before { transform: rotate(90deg); }
   .fold:hover { color: var(--text); background: var(--fill); }
   .row.ended .name { color: var(--text-3); font-weight: 450; }
+  .row .name small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; font-weight: 400; }
   .row.ended .model { color: var(--text-3); background: none; box-shadow: none; font-family: inherit; }
   .dot.ended { background: none; box-shadow: inset 0 0 0 1.5px var(--text-3); }
   .bar .state.ended { background: var(--fill); color: var(--text-2); }
@@ -121,14 +124,13 @@
   .tab.focus { box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
   .tab .model { font-size: 10.5px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tab .label { flex: 0 100 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
-  .tab .x, .tab .dot { flex: none; }
   #split { height: 30px; color: var(--text-2); }
   #split.on { color: #111114; background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); font-weight: 650; }
   #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: var(--gap); }
   #panes.two { grid-template-columns: 1fr 1fr; }
   #panes.roomy { grid-template-columns: 1fr clamp(300px, 22vw, 400px); }
-  #board { display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 12px 10px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
-  #board h4 { margin: 4px 6px 2px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); }
+  #board { display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 12px 10px; overflow-y: auto; }
+  #board h4 { margin: 4px 6px 2px; }
   .tile { display: grid; gap: 3px; padding: 9px 11px; border-radius: var(--control); background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; transition: background var(--fast), box-shadow var(--fast); }
   .tile:hover, .tile:focus-visible { background: var(--fill); }
   .tile.needs { background: color-mix(in srgb, var(--alarm) 16%, rgba(0,0,0,.3)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--alarm) 80%, transparent), 0 0 14px -4px var(--alarm); }
@@ -139,12 +141,12 @@
   .tile small.needs { color: var(--alarm); font-weight: 650; }
   .tile.mail p { margin: 0; color: var(--text-2); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .pane { container-type: inline-size; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--panel); background: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 30px 60px -30px #000; transition: box-shadow var(--fast); }
-  #panes.two .pane .bar, #panes.two .pane .host { transition: opacity var(--fast); }
   #panes.two .pane:not(.focus) .bar > :not(.needs) { opacity: .62; transition: opacity var(--fast); }
+  #panes.two .pane .host { transition: opacity var(--fast); }
   #panes.two .pane:not(.focus) .host { opacity: .7; }
   #panes.two .pane.focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent), 0 30px 60px -28px #000; }
   .bar { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; min-height: 36px; white-space: nowrap; background: linear-gradient(rgba(255,255,255,.085), rgba(255,255,255,.035)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 -1px 0 var(--line); }
-  .bar b { font-size: 13.5px; font-weight: 650; flex: 0 1 auto; min-width: 48px; max-width: 38%; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.01em; }
+  .bar b { font-size: 13.5px; font-weight: 650; flex: 0 1 auto; min-width: 48px; max-width: 38%; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.01em; cursor: text; }
   @container (max-width: 620px) { .bar .fact { display: none; } }
   @container (max-width: 470px) { .bar .folder { visibility: hidden; } .bar .where { display: none; } }
   .bar .model.short { display: none; }
@@ -157,7 +159,6 @@
   .bar .state.waiting { background: rgba(143,211,168,.16); color: var(--ok); }
   .bar .state.needs { background: var(--alarm); color: #fff; box-shadow: 0 0 12px color-mix(in srgb, var(--alarm) 55%, transparent); }
   .pane.asks, #panes.two .pane.asks { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--alarm) 75%, transparent), 0 0 0 4px color-mix(in srgb, var(--alarm) 14%, transparent), 0 30px 60px -28px #000; }
-  .bar b { cursor: text; }
   .bar .rename { flex: none; width: 190px; height: 24px; padding: 2px 7px; font-weight: 650; user-select: text; }
   .bar .hint { flex: none; color: var(--accent); font-size: 12px; }
   .hot { color: var(--busy) !important; }
@@ -166,7 +167,9 @@
   .host .term { height: 100%; }
   .blank { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; text-align: center; color: var(--text-3); animation: rise .25s var(--ease); }
   .blank b { color: var(--text); font-size: 15px; font-weight: 650; }
-  .blank kbd { font: 600 11.5px var(--mono); color: var(--text-2); background: var(--fill); box-shadow: inset 0 0 0 1px var(--line); border-radius: 6px; padding: 1px 6px; }
+  .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: baseline; text-align: left; }
+  .blank .keys { margin-top: 10px; }
+  kbd { font: 600 11.5px var(--mono); color: var(--text-2); background: var(--fill); box-shadow: inset 0 0 0 1px var(--line); border-radius: 6px; padding: 1px 6px; white-space: nowrap; justify-self: start; }
   .blank p { margin: 2px 0; }
   .xterm-viewport { scrollbar-color: rgba(255,255,255,.18) transparent; scrollbar-width: thin; }
   #park { display: none; }
@@ -179,9 +182,9 @@
   #note { position: fixed; inset: auto auto 72px 50%; margin: 0; border: 0; transform: translateX(-50%); z-index: 8; padding: 8px 16px; border-radius: 999px; color: var(--needs); animation: rise .2s var(--ease); }
 
   #drawer { position: fixed; right: var(--gap); top: var(--gap); bottom: var(--gap); width: 380px; display: flex; flex-direction: column; z-index: 5; overflow: hidden; animation: slide .2s var(--ease); }
-  #drawer h4 { margin: 0; padding: 12px 10px 8px 16px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); display: flex; align-items: center; }
+  #drawer h4 { margin: 0; padding: 12px 10px 8px 16px; display: flex; align-items: center; }
   #drawer h4 span { flex: 1; }
-  #drawer .list { flex: 1; overflow-y: auto; min-height: 0; user-select: text; padding: 0 8px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  #drawer .list { flex: 1; overflow-y: auto; min-height: 0; user-select: text; padding: 0 8px; }
   .item { padding: 8px 10px; margin-bottom: 6px; border-radius: var(--control); background: rgba(0,0,0,.26); box-shadow: inset 0 0 0 1px var(--line); }
   .item .meta { color: var(--text-3); font-size: 11.5px; display: flex; gap: 8px; margin-bottom: 2px; }
   .item .meta .Delivered { color: var(--ok); }
@@ -220,10 +223,8 @@
   #setNav button.on i { color: var(--text); background: color-mix(in srgb, var(--accent) 30%, transparent); }
   #setNav button:hover { background: var(--fill); }
   #setNav button.on { background: var(--fill-2); color: var(--text); box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
-  #setBody { padding: 22px 28px; overflow-y: auto; background: linear-gradient(rgba(255,255,255,.035), transparent 120px); min-width: 0; user-select: text; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
-  #setBody p { color: var(--text-2); }
-  #setBody p.bad { color: var(--alarm); }
-  #setBody p.hintline, #setBody p.version, #setBody p.quiet { color: var(--text-3); }
+  #setBody { padding: 22px 28px; overflow-y: auto; background: linear-gradient(rgba(255,255,255,.035), transparent 120px); min-width: 0; user-select: text; }
+  :where(#setBody) p { color: var(--text-2); }
   #setClose { position: absolute; top: 12px; right: 12px; }
   .rows { display: grid; gap: 6px; margin: 0 0 14px; }
   #setBody h3 { margin: 0 0 4px; font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
@@ -264,7 +265,7 @@
   </div>
   <div id="foot">
     <button id="addSpace" title="Add a workspace">+ Workspace</button>
-    <button class="icon" id="lookButton" title="Settings: general, appearance, accounts, providers, skills, MCP servers, machines"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
+    <button class="icon" id="lookButton" title="Settings: general, appearance, accounts, providers, skills, MCP servers, machines, shortcuts (Alt+/)"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
     <button class="icon" id="sentButton" title="Sent: what you sent and whether it arrived (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 8l12-6-4 12-2.5-5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
     <button class="icon" id="inboxButton" title="Inbox: messages from agents to you (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5a2.5 2.5 0 0 0 5 0H14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
   </div>
@@ -361,7 +362,6 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const CLEAR_KEYS = ["\x0b", "\x15"], CLEAR_ROUNDS = 30, CLEAR_GAP_MS = 6;
-const BLANK = "<b>No terminal here yet</b><p>Pick a session on the left or a tab above.</p><p><kbd>Alt+N</kbd> new session <kbd>Alt+1..9</kbd> tabs <kbd>Alt+\\</kbd> split</p><p><kbd>Alt+P</kbd> prompt bar <kbd>Alt+I</kbd> inbox <kbd>Alt+W</kbd> close tab</p>";
 const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you", ended: "ended" };
 const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
 const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920, LOCAL = "", ANSWER_MS = 8000, RETRY_OFFLINE_MS = 10000, ENDED_SHOWN = 40, EARLY_KEYS = 256, REPLAY_FRAMES = 2, REPLAY_LIMIT_MS = 3000, CURSOR_REPORT = /\x1b\[\d+;\d+R/g, TERMINAL_REPLY = /^(\x1b\[[?>]?[\d;]*[Rc]|\x1b\[[IO])+$/, ROOMY_WIDTH = 1500;
@@ -463,7 +463,7 @@ function attach(id) {
     painter.onContextLoss(() => painter.dispose());
     term.loadAddon(painter);
   } catch { note("Fast terminal drawing is unavailable; using the slower one"); }
-  const one = { id, el, term, fit, socket: null, selected: false, live: null }, early = [];
+  const one = { el, term, fit, socket: null, selected: false, live: null }, early = [];
   const send = (typed) => {
     const text = typed.replace(CURSOR_REPORT, "");
     if (!text) return;
@@ -475,8 +475,8 @@ function attach(id) {
     one.replaying = one.waking = false;
     for (const text of early.splice(0)) send(text);
   };
-  const select = (on) => { if (one.selected !== on) { one.selected = on; bars(); } };
-  const clear = async () => {
+  one.select = (on) => { if (one.selected !== on) { one.selected = on; bars(); } };
+  one.clear = async () => {
     if (byId(id)?.agentId === "shell") return send("\x1b");
     for (let round = 0; round < CLEAR_ROUNDS; round++) for (const key of CLEAR_KEYS) { send(key); await new Promise((done) => setTimeout(done, CLEAR_GAP_MS)); }
   };
@@ -515,14 +515,11 @@ function attach(id) {
   term.attachCustomKeyEventHandler((event) => {
     if (event.type !== "keydown") return true;
     if (event.altKey && !event.ctrlKey) return false;
-    const key = event.key.toLowerCase();
-    if (event.ctrlKey && key === "c" && term.hasSelection()) { copy(term); event.preventDefault(); return false; }
-    if (event.ctrlKey && key === "v") return false;
-    if (event.ctrlKey && !event.shiftKey && key === "a") { select(true); event.preventDefault(); return false; }
+    const key = event.key.toLowerCase(), rule = KEYS["In a terminal"].find((row) => row[2]?.(event, key, one));
+    if (rule) { if (rule[3]) { rule[3](one); event.preventDefault(); } return false; }
     if (one.selected) {
-      if (key === "backspace" || key === "delete") { clear(); select(false); event.preventDefault(); return false; }
-      if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) clear();
-      if (!["control", "shift", "alt", "meta"].includes(key)) select(false);
+      if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) one.clear();
+      if (!["control", "shift", "alt", "meta"].includes(key)) one.select(false);
     }
     return true;
   });
@@ -568,7 +565,7 @@ function layout() {
     const one = id && attach(id);
     for (const child of [...host.children]) if (child !== one?.el) (child.classList.contains("term") ? $("park") : document.createDocumentFragment()).append(child);
     if (one && one.el.parentNode !== host) host.append(one.el);
-    if (!one) host.append(Object.assign(node("div", "blank"), { innerHTML: BLANK }));
+    if (!one) { const empty = node("div", "blank"); empty.append(node("b", "", "No terminal here yet"), node("p", "", "Pick a session on the left or a tab above."), keyRows(KEYS.Anywhere.filter((row) => row[3]))); host.append(empty); }
   });
   for (const [id, one] of open) if (!panes.includes(id)) $("park").append(one.el);
   remember();
@@ -619,21 +616,20 @@ function bars(animate) {
     bar.append(node("span", "fact", session.providerName ? "provider key" : session.accountName || "default login"), Object.assign(node("span", "folder", session.workingFolder), { title: session.workingFolder }));
     if (session.live) bar.append(node("span", "fact" + (context >= 85 ? " full" : context >= 60 ? " hot" : ""), context == null ? "context n/a" : `context ${Math.round(context)}%`));
     bar.append(node("span", "state " + state + (animate && changed(session) ? " flip" : ""), session.live ? STATE_TEXT[state] : `ended ${session.endedAt ? clock(session.endedAt) : ""}`));
+    if (!session.live && session.endedReason) bar.append(Object.assign(node("span", "fact", session.endedReason), { title: session.endedReason }));
     if (open.get(session.sessionId)?.selected) bar.append(node("span", "hint", "prompt selected: Backspace clears it"));
     if (!session.live) bar.append(button("Resume", guard(() => resume(session)), "primary"));
     bar.append(Object.assign(button("×", guard(() => endSession(session)), "x"), { title: session.live ? "End this session" : "Delete this session and its history" }));
   });
 }
 
+const press = (made, run, title) => Object.assign(made, { title, tabIndex: 0, onclick: run, onkeydown: (event) => { if (event.key === "Enter") run(); } });
 function sessionRow(session) {
-  const state = stateOf(session), row = node("div", "row" + (panes.includes(session.sessionId) ? " open" : "") + (session.live ? "" : " ended"));
+  const state = stateOf(session), row = node("div", "row" + (panes.includes(session.sessionId) ? " open" : "") + (session.live ? "" : " ended")), name = node("span", "name", session.name);
+  if (!session.live && session.endedReason) name.append(node("small", "", session.endedReason));
   const end = Object.assign(button("×", guard((event) => { event.stopPropagation(); return endSession(session); }), "x"), { title: session.live ? "End this session" : "Delete this session and its history" });
-  row.append(node("span", "dot " + state + (changed(session) ? " flip" : "")), node("span", "name", session.name), node("span", "model", session.live ? shortModel(session) : day(session.endedAt || session.createdAt)), ...(session.live && session.providerName ? [node("span", "via", session.providerName)] : []), end);
-  row.title = `${session.name} · ${modelOf(session)} · ${STATE_TEXT[state]}\n${session.workingFolder}`;
-  row.tabIndex = 0;
-  row.onclick = () => show(session.sessionId);
-  row.onkeydown = (event) => { if (event.key === "Enter") show(session.sessionId); };
-  return row;
+  row.append(node("span", "dot " + state + (changed(session) ? " flip" : "")), name, node("span", "model", session.live ? shortModel(session) : day(session.endedAt || session.createdAt)), ...(session.live && session.providerName ? [node("span", "via", session.providerName)] : []), end);
+  return press(row, () => show(session.sessionId), `${session.name} · ${modelOf(session)} · ${STATE_TEXT[state]}\n${session.workingFolder}${!session.live && session.endedReason ? "\n" + session.endedReason : ""}`);
 }
 
 const browserOf = (machine, space) => machine.browsers.get(space.id);
@@ -645,11 +641,11 @@ const webDo = guard(async (space, action) => {
 function webRows(machine, space) {
   const state = browserOf(machine, space);
   if (!state?.open) return [];
-  const active = state.tabs.find((tab) => tab.active) || state.tabs[0], row = node("div", "web"), waiting = state.dialogs.filter((one) => one.answer === "waiting").length;
+  const active = state.tabs.find((tab) => tab.active) || state.tabs[0], row = node("div", "web"), waiting = state.dialogs.filter((one) => one.answer === "waiting");
   row.innerHTML = GLOBE;
   row.append(node("span", "name", active?.title || active?.url || "Browser"));
   if (state.tabs.length > 1) row.append(node("span", "", `${state.tabs.length} tabs`));
-  if (waiting) row.append(Object.assign(node("span", "alarm", waiting === 1 ? "dialog" : `${waiting} dialogs`), { title: state.dialogs.filter((one) => one.answer === "waiting").map((one) => `${one.type}: ${one.message}`).join("\n") }));
+  if (waiting.length) row.append(Object.assign(node("span", "alarm", waiting.length === 1 ? "dialog" : `${waiting.length} dialogs`), { title: waiting.map((one) => `${one.type}: ${one.message}`).join("\n") }));
   row.append(Object.assign(button("\u00d7", (event) => { event.stopPropagation(); webDo(space, "close"); }, "x"), { title: "Close this workspace's browser" }));
   row.title = `${active?.title || ""}\n${active?.url || ""}\n${state.visible ? "Shown" : "Hidden"}: click to ${state.visible ? "hide" : "show"}`;
   row.onclick = () => webDo(space, state.visible ? "hide" : "show");
@@ -732,21 +728,13 @@ function board() {
     top.append(node("span", "dot " + state), node("b", "", one.name), node("span", "model", shortModel(one)));
     tile.append(top, node("small", state === "needs" ? "needs" : "", state === "needs" ? "needs you" : `${STATE_TEXT[state]} \u00b7 ${idle(one.secondsSinceOutput || 0)}`),
       node("small", "", [one.workspaceName, one.machine !== LOCAL && homeOf(one).name, !/^([a-z]:\\|\/)/i.test(one.conversationTitle || "") && one.conversationTitle].filter(Boolean).join(" \u00b7 ")));
-    tile.tabIndex = 0;
-    tile.title = "Click to open beside this terminal";
-    tile.onclick = () => { split = true; show(one.sessionId, 1); };
-    tile.onkeydown = (event) => { if (event.key === "Enter") tile.onclick(); };
-    return tile;
+    return press(tile, () => { split = true; show(one.sessionId, 1); }, "Click to open beside this terminal");
   }));
   if (inbox.length) box.append(node("h4", "", "From agents"), ...inbox.slice(-3).reverse().map((one) => {
     const tile = node("div", "tile mail"), top = node("div", "top");
     top.append(node("b", "", one.from), node("small", "", clock(one.created)));
     tile.append(top, node("p", "", one.text));
-    tile.tabIndex = 0;
-    tile.title = "Open the inbox";
-    tile.onclick = () => toggleDrawer(true);
-    tile.onkeydown = (event) => { if (event.key === "Enter") toggleDrawer(true); };
-    return tile;
+    return press(tile, () => toggleDrawer(true), "Open the inbox");
   }));
 }
 
@@ -922,7 +910,7 @@ async function refresh() {
     else if (session.live !== one.live || (session.live && !one.socket && homeOf(session).online)) { one.socket?.close(); one.connect(); }
   }
   const now = JSON.stringify([here, [...unfolded], [...machines.values()].map((machine) => [machine.name, machine.online, machine.spaces,
-    machine.sessions.map((one) => [one.sessionId, one.name, stateOf(one), modelOf(one), one.accountName, one.workspaceId, one.workingFolder, one.endedAt, one.conversationTitle, one.providerName, Math.min(90, Math.floor((one.secondsSinceOutput || 0) / 60)), Math.round(one.usage?.context?.used_percentage ?? -1)])])]);
+    machine.sessions.map((one) => [one.sessionId, one.name, stateOf(one), modelOf(one), one.accountName, one.workspaceId, one.workingFolder, one.endedAt, one.endedReason, one.conversationTitle, one.providerName, Math.min(90, Math.floor((one.secondsSinceOutput || 0) / 60)), Math.round(one.usage?.context?.used_percentage ?? -1)])])]);
   if (tabs.some((id) => !byId(id))) layout(); else if (now !== drawn) chrome();
   drawn = now;
 }
@@ -977,7 +965,7 @@ async function accountsPart(body) {
   const draw = (accounts) => {
     list.replaceChildren(...accounts.map((one) => line(one.name, `${one.agentId} · ${one.profileDir}`,
       button("Rename", () => act(warn, async () => { const next = await ask("Rename account", { value: one.name, yes: "Rename" }); if (next && next !== one.name) draw(await api("/v1/accounts/rename", { id: one.id, name: next })); })),
-      button("Remove", () => act(warn, async () => { if (await ask(`Remove ${one.name}?`, { text: "Its profile folder is not touched.", yes: "Remove" })) draw(await api("/v1/accounts/delete", { id: one.id, accountId: one.id })); })))));
+      button("Remove", () => act(warn, async () => { if (await ask(`Remove ${one.name}?`, { text: "Its profile folder is not touched.", yes: "Remove" })) draw(await api("/v1/accounts/delete", { id: one.id })); })))));
     if (!accounts.length) list.append(card("No accounts yet, and none is needed: sessions use the default login, which is the sign-in Claude Code already has on this computer. Add an account to use a second login side by side.", "Add a Claude account", () => { tool.value = "claude"; name.focus(); }));
   };
   const adder = node("div", "adder");
@@ -1048,9 +1036,8 @@ async function mcpPart(body) {
   draw();
 }
 
-async function toggle(body, label, key, machine, warn, hints = []) {
-  const box = Object.assign(node("input"), { type: "checkbox" }), row = node("label", "switch");
-  box.checked = !!(await api("/v1/settings", {}, machine))[key];
+function toggle(body, label, key, state, machine, warn, hints = []) {
+  const box = Object.assign(node("input"), { type: "checkbox", checked: !!state[key] }), row = node("label", "switch");
   box.onchange = async () => {
     const wanted = box.checked;
     warn.textContent = "";
@@ -1061,9 +1048,17 @@ async function toggle(body, label, key, machine, warn, hints = []) {
 }
 async function generalPart(body) {
   const warn = node("p", "bad"), state = await api("/v1/settings", {});
-  await toggle(body, "Start with Windows (in the tray)", "startWithWindows", at(), warn);
-  await toggle(body, "Show MoonwakeDock as my activity in Discord", "discordPresence", at(), warn, ["Discord shows a card while the app runs. Nothing from your terminals is sent."]);
+  toggle(body, "Start with Windows (in the tray)", "startWithWindows", state, at(), warn);
+  toggle(body, "Show MoonwakeDock as my activity in Discord", "discordPresence", state, at(), warn, ["Discord shows a card while the app runs. Nothing from your terminals is sent."]);
   body.append(warn, node("p", "version", `MoonwakeDock ${state.version || ""}`));
+}
+function keyRows(rows) {
+  const made = node("div", "keys");
+  for (const [keys, what] of rows) made.append(node("kbd", "", keys), node("span", "", what));
+  return made;
+}
+function keysPart(body) {
+  for (const [group, rows] of Object.entries(KEYS)) body.append(node("h3", "sub", group), keyRows(rows));
 }
 
 async function providersPart(body) {
@@ -1121,17 +1116,17 @@ async function machinesPart(body) {
   };
   body.append(node("p", "", "Other computers that run MoonwakeDock. This window talks to each one directly, so it must be reachable on your network. Its token is the owner token from that machine."), list, button("Add a machine", () => edit(null)), editor);
   body.append(node("h3", "sub", "This PC"));
-  await toggle(body, "Let other PCs on my network connect", "allowLan", local, warn, ["Only on a home network you trust: the connection is not encrypted.", "Windows will ask for permission to change the firewall.", "Takes effect after restarting MoonwakeDock."]);
+  toggle(body, "Let other PCs on my network connect", "allowLan", await api("/v1/settings", {}, local), local, warn, ["Only on a home network you trust: the connection is not encrypted.", "Windows will ask for permission to change the firewall.", "Takes effect after restarting MoonwakeDock."]);
   body.append(warn);
   draw();
 }
 
-const SETTINGS = { General: generalPart, Appearance: lookPart, Accounts: accountsPart, Providers: providersPart, Skills: skillsPart, "MCP servers": mcpPart, Machines: machinesPart };
+const SETTINGS = { General: generalPart, Appearance: lookPart, Accounts: accountsPart, Providers: providersPart, Skills: skillsPart, "MCP servers": mcpPart, Machines: machinesPart, Shortcuts: keysPart };
 const PER_MACHINE = ["General", "Accounts", "Providers", "Skills", "MCP servers"];
 let settingsPart = "General", settingsCount = {};
 function settings(part = settingsPart) {
   settingsPart = part;
-  const entry = (name) => { const made = button("", () => settings(name), name === part ? "on" : ""); made.append(node("span", "", name), node("i", "", settingsCount[name] ?? "")); if (settingsCount[name] == null) made.lastChild.remove(); return made; };
+  const entry = (name) => { const made = button("", () => settings(name), name === part ? "on" : ""); made.append(node("span", "", name), ...(settingsCount[name] == null ? [] : [node("i", "", settingsCount[name])])); return made; };
   $("setNav").replaceChildren(node("b", "", "Settings"), node("small", "", at().id === LOCAL ? "this PC" : at().name), ...Object.keys(SETTINGS).map(entry));
   if (!$("settings").open) Promise.all([api("/v1/state"), api("/v1/providers").catch(() => [])]).then(([state, providers]) => {
     settingsCount = { Accounts: state.accounts.length, Providers: providers.length, Skills: state.skillDirs.length, "MCP servers": state.mcpServers.length, Machines: machines.size - 1 };
@@ -1144,6 +1139,38 @@ function settings(part = settingsPart) {
   if (!$("settings").open) $("settings").showModal();
 }
 $("lookButton").onclick = () => settings();
+const newSession = () => {
+  const focused = byId(panes[focus]), space = (focused?.machine === here && focused.workspaceId) || at().spaces[0]?.id;
+  if (space) launchMenu(space, $("tree").querySelector(".space") || $("addSpace")); else $("addSpace").click();
+};
+const KEYS = {
+  Anywhere: [
+    ["Alt+N", "New session in the workspace of the focused terminal", /^n$/, newSession],
+    ["Alt+1..9", "Show that tab", /^[1-9]$/, (key) => tabs[key - 1] && show(tabs[key - 1])],
+    ["Alt+W", "Close the focused tab; the session keeps running", /^w$/, () => panes[focus] && closeTab(panes[focus])],
+    ["Alt+\\", "Split: two terminals side by side", /^backslash$/, () => $("split").click()],
+    ["Alt+Left, Alt+Right", "Focus the left or the right terminal", /^arrow(left|right)$/, (key) => { const index = +(key === "arrowright"); if (split) { aim(index); open.get(panes[index])?.term.focus(); } }],
+    ["Alt+P", "Go to the prompt bar", /^p$/, () => $("text").focus()],
+    ["Alt+I", "Open or close Inbox and Sent", /^i$/, () => toggleDrawer()],
+    ["Alt+/", "Show this list", /^slash$/, () => settings("Shortcuts")],
+    ["Esc", "Close the menu, the inbox or a dialog"],
+  ],
+  "In a terminal": [
+    ["Ctrl+C", "Copy the selected text; with nothing selected it interrupts the program", (event, key, one) => event.ctrlKey && key === "c" && one.term.hasSelection(), (one) => copy(one.term)],
+    ["Ctrl+V", "Paste", (event, key) => event.ctrlKey && key === "v"],
+    ["Ctrl+A", "Select the whole prompt", (event, key) => event.ctrlKey && !event.shiftKey && key === "a", (one) => one.select(true)],
+    ["Backspace or Delete after Ctrl+A", "Clear the whole prompt, however many lines it has", (event, key, one) => one.selected && (key === "backspace" || key === "delete"), (one) => { one.clear(); one.select(false); }],
+    ["Typing after Ctrl+A", "Replace the prompt with what you type"],
+    ["Mouse wheel", "Scroll back through the output; it never sends keys to the program"],
+    ["Right-click", "Copy the selection, or paste when nothing is selected"],
+    ["Double-click the session name", "Rename the session"],
+  ],
+  "Prompt bar and dialogs": [
+    ["Enter", "Send the prompt; in a dialog, confirm it"],
+    ["Shift+Enter", "New line in the prompt bar"],
+    ["Ctrl+Enter", "Start the session from inside the system prompt box"],
+  ],
+};
 $("setClose").onclick = () => $("settings").close();
 
 $("split").onclick = () => { split = !split; if (split && !panes[1]) panes[1] = tabs.find((id) => !panes.includes(id)) || null; layout(); };
@@ -1155,14 +1182,10 @@ document.addEventListener("pointerdown", (event) => { if (!$("menu").contains(ev
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") { $("menu").hidden = true; if (!$("drawer").hidden && !document.querySelector("dialog[open]")) toggleDrawer(false); return; }
   if (!event.altKey || event.ctrlKey || document.querySelector("dialog[open]")) return;
-  const key = event.key.toLowerCase(), focused = byId(panes[focus]), space = (focused?.machine === here && focused.workspaceId) || at().spaces[0]?.id;
-  const done = { "\\": () => $("split").click(), p: () => $("text").focus(), i: () => toggleDrawer(), w: () => panes[focus] && closeTab(panes[focus]),
-    n: () => (space ? launchMenu(space, $("tree").querySelector(".space") || $("addSpace")) : $("addSpace").click()),
-    arrowleft: () => split && (aim(0), open.get(panes[0])?.term.focus()), arrowright: () => split && (aim(1), open.get(panes[1])?.term.focus()) }[key];
-  const tab = /^[1-9]$/.test(key) && tabs[key - 1];
-  if (!done && !tab) return;
+  const key = event.code.replace(/^(Key|Digit)/, "").toLowerCase(), rule = KEYS.Anywhere.find((row) => row[3] && row[2].test(key));
+  if (!rule) return;
   event.preventDefault();
-  if (tab) show(tab); else done();
+  rule[3](key);
   chrome();
 });
 

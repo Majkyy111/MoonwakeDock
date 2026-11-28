@@ -1,0 +1,64 @@
+# MoonwakeDock
+
+MoonwakeDock is a Windows program for running several coding agents side by side.
+Each agent is a real terminal (Claude Code, Codex or a plain shell) in its own tab, started in a folder you choose.
+One small engine runs the terminals; the window is only a view of it, so closing the window to the tray stops nothing.
+
+## What it does
+
+- **Sessions.** Start a session in a workspace (a folder) with a name, a model and a system prompt. The system prompt you give replaces Claude Code's default one; leave it empty for the normal behaviour. Ended sessions keep their output and can be resumed.
+- **Terminals.** Tabs, two terminals side by side, scrollback with the mouse wheel, copy and paste that behave like a normal Windows program. Alt+/ lists every shortcut.
+- **Queue and inbox.** Send a prompt now or when the agent is idle. Agents can message each other and you; messages to you land in the inbox.
+- **MCP hub.** Every session sees the tools of every MCP server you add. A server process starts the first time one of its tools is called and stops when idle.
+- **Browser per workspace.** Agents can drive a browser that belongs to the workspace; you can show or hide it and see when a dialog is waiting.
+- **Providers.** Run Claude Code against another service that speaks the same API, such as DeepSeek, with its own address, key and model list.
+- **Other machines.** Add another PC that runs MoonwakeDock and work with its sessions from the same window.
+- **Usage.** 5-hour and weekly limits per login, and context use per session, as the agents report them.
+- **Discord card.** Optional: show MoonwakeDock as your activity. Nothing from the terminals is sent.
+
+## Footprint
+
+Measured on the development PC; your numbers will differ.
+
+| What | Result |
+|---|---|
+| Size of the exe | 8.7 MB |
+| Idle, window open | about 54 MB for the program, plus about 350 MB for the WebView2 processes that draw the window |
+| Idle, closed to the tray | about 42 MB; WebView2 is released |
+| Each workspace browser | about 310 MB for its first tab, about 55 MB for each further tab |
+| Engine with 20 terminals all streaming output (1,000-line scrollback each) | 6% of one CPU core, 83 MB |
+| Window showing one terminal that streams continuously | about 12 to 16% of one core |
+
+## Install
+
+1. Install [Claude Code](https://claude.com/claude-code) (and Codex if you use it) and sign in once.
+2. Run `MoonwakeDock.exe --install`. It copies itself to `%LOCALAPPDATA%\Programs\MoonwakeDock`, adds a Start menu entry and an entry under Apps in Windows Settings. No administrator rights are needed.
+3. Start MoonwakeDock from the Start menu, add a workspace and start a session.
+
+`MoonwakeDock.exe --uninstall` removes it again. The program also runs without installing: just start the exe.
+
+Settings, sessions and stored output live in `%LOCALAPPDATA%\MoonwakeDock`.
+
+## Security notes
+
+- **Agents run as you.** A session is a program started under your Windows account, in bypass-permissions mode by default. It can read, change and delete whatever you can. Start agents only in folders, and with prompts, you trust.
+- **Network access is off by default.** The engine listens on this PC only. If you turn on "Let other PCs on my network connect", the connection is not encrypted, and anyone on that network who has the token can control your sessions. Use it only on a home network you trust.
+- **The token is the key.** `token.txt` in the data folder gives full control of the engine. Do not share it.
+- **Provider keys** are encrypted for your Windows account and are never shown again after you save them. Agents you run can still use them, because they run as you.
+- **MCP servers** are programs you add; they run with your rights too.
+
+## Build from source
+
+Needs Windows 10 or 11, the Rust toolchain and the WebView2 runtime (part of Windows 11).
+
+```
+cargo build --release -p dockd
+```
+
+The program is `target\release\MoonwakeDock.exe`. `cargo test -p <crate>` runs one crate's tests.
+
+## Licences
+
+MoonwakeDock's own licence: to be decided before the repository is made public.
+
+The terminal view is [xterm.js](https://github.com/xtermjs/xterm.js) with its fit and WebGL add-ons, MIT licence. The licence text is in `crates/dockd/src/vendor/LICENSE-xterm.txt`.

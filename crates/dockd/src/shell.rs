@@ -157,6 +157,7 @@ impl dock_browser::Host for BrowserHost {
         loop {
             match (answer.recv_timeout(Duration::from_millis(50)), waiting()) {
                 (Ok(answer), _) => return serde_json::from_str(&answer?).map_err(|_| "the browser sent an unreadable answer".into()),
+                (Err(mpsc::RecvTimeoutError::Disconnected), _) => return Err("the tab was closed before it answered".into()),
                 (Err(_), Some(problem)) => return Err(problem),
                 (Err(_), None) if Instant::now() > deadline => return Err("the browser did not answer in time".into()),
                 (Err(_), None) => {}
@@ -220,7 +221,7 @@ fn tab(target: &EventLoopWindowTarget<Wake>, data_dir: &Path, workspace: &str, i
             args.Message(&mut message)?;
             args.Kind(&mut kind)?;
             let name = usize::try_from(kind.0).ok().and_then(|kind| DIALOGS.get(kind)).copied().unwrap_or("dialog");
-            let manual = MANUAL.with(|manual| manual.borrow().contains(&noted));
+            let manual = MANUAL.with(|manual| manual.borrow().contains(&noted)) && blocked(&noted).is_none();
             let _ = send(Ask::Dialog { workspace: noted.clone(), kind: name, message: take_pwstr(message), answer: if manual { "waiting" } else { "accepted" } });
             if !manual {
                 return args.Accept();
@@ -426,9 +427,9 @@ fn measured(window: &Window) -> Option<Placement> {
     (!fills && !window.is_maximized() && !window.is_minimized() && size.width > 0).then_some(Placement { x: position.x, y: position.y, width: size.width, height: size.height, maximized: false })
 }
 
-fn page(window: &Window, url: &str, profile: &Path, proxy: EventLoopProxy<Wake>) -> (wry::WebView, wry::WebContext) {
+fn page(window: &Window, url: &str, profile: &Path, proxy: EventLoopProxy<Wake>) -> Option<(wry::WebView, wry::WebContext)> {
     let mut context = wry::WebContext::new(Some(profile.to_path_buf()));
-    let view = wry::WebViewBuilder::new_with_web_context(&mut context)
+    let built = wry::WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color((0, 0, 0, 255))
         .with_clipboard(true)
         .with_on_page_load_handler(move |event, _| {
@@ -437,9 +438,14 @@ fn page(window: &Window, url: &str, profile: &Path, proxy: EventLoopProxy<Wake>)
             }
         })
         .with_url(url)
-        .build(window)
-        .expect("WebView2");
-    (view, context)
+        .build(window);
+    match built {
+        Ok(view) => Some((view, context)),
+        Err(problem) => {
+            crate::install::tell_failure(&format!("{TITLE} could not open its window: {problem}. It needs the Microsoft Edge WebView2 Runtime."));
+            None
+        }
+    }
 }
 
 fn open(window: &Window) {
@@ -460,9 +466,10 @@ pub fn window(url: &str, data_dir: &Path) {
     let wake = |proxy: EventLoopProxy<Wake>, event: fn() -> Wake| move || drop(proxy.send_event(event()));
     std::thread::spawn({
         let open = wake(event_loop.create_proxy(), || Wake::Open);
-        move || loop {
-            unsafe { WaitForSingleObject(shown, FOREVER) };
-            open();
+        move || {
+            while unsafe { WaitForSingleObject(shown, FOREVER) } == 0 {
+                open();
+            }
         }
     });
 
@@ -476,7 +483,7 @@ pub fn window(url: &str, data_dir: &Path) {
     };
     let window = builder.build(&event_loop).expect("the window");
     let (url, profile, proxy) = (url.to_owned(), data_dir.join("webview"), event_loop.create_proxy());
-    let mut view = (!std::env::args().any(|argument| argument == "--tray")).then(|| page(&window, &url, &profile, proxy.clone()));
+    let mut view = if std::env::args().any(|argument| argument == "--tray") { None } else { page(&window, &url, &profile, proxy.clone()) };
 
     let menu = Menu::new();
     let _ = menu.append_items(&[&MenuItem::with_id("open", "Open", true, None), &MenuItem::with_id("quit", "Quit", true, None)]);
@@ -507,7 +514,7 @@ pub fn window(url: &str, data_dir: &Path) {
                 }
                 open(&window);
             }
-            Event::UserEvent(Wake::Open) if view.is_none() => view = Some(page(&window, &url, &profile, proxy.clone())),
+            Event::UserEvent(Wake::Open) if view.is_none() => view = page(&window, &url, &profile, proxy.clone()),
             Event::UserEvent(Wake::Open) => open(&window),
             Event::UserEvent(Wake::Quit) => {
                 remember(normal);

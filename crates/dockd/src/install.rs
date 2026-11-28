@@ -161,6 +161,14 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
     set_starts_with_windows(&Places::real(), &env::current_exe()?, on)
 }
 
+fn tell(text: &str, kind: u32) {
+    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(NAME).as_ptr(), kind) };
+}
+
+pub fn tell_failure(text: &str) {
+    tell(text, FAILURE);
+}
+
 pub fn run(argument: &str, purge: Option<&Path>) -> io::Result<()> {
     let places = Places::real();
     let removing = argument == "--uninstall";
@@ -174,7 +182,7 @@ pub fn run(argument: &str, purge: Option<&Path>) -> io::Result<()> {
         Ok(()) => (said.to_owned(), INFORMATION),
         Err(problem) => (format!("{} did not finish: {problem}", if removing { "Removing MoonwakeDock" } else { "Installing MoonwakeDock" }), FAILURE),
     };
-    unsafe { MessageBoxW(0, wide(&text).as_ptr(), wide(NAME).as_ptr(), kind) };
+    tell(&text, kind);
     if removing && done.is_ok() && env::current_exe()?.starts_with(&places.program_dir) {
         let later = format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", places.program_dir.display());
         Command::new("cmd").raw_arg(later).current_dir(env::temp_dir()).creation_flags(NO_WINDOW).spawn()?;

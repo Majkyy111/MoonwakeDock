@@ -13,6 +13,7 @@ const SNAPSHOT: &str = include_str!("snapshot.js");
 const LOCATE: &str = include_str!("locate.js");
 const CURSOR: &str = include_str!("cursor.js");
 const POLL: Duration = Duration::from_millis(100);
+const LONGEST_WAIT: u64 = 600_000;
 const DRAG_STEPS: i64 = 12;
 const MODIFIERS: [(&str, u64); 4] = [("alt", 1), ("ctrl", 2), ("meta", 4), ("shift", 8)];
 const KEYS: [(&str, &str, &str, u64); 16] = [
@@ -80,10 +81,10 @@ impl Browser {
     }
 
     pub fn close_idle(&self, idle: Duration) -> Vec<String> {
-        let mut used = self.used.lock().unwrap();
-        let stale: Vec<String> = used.iter().filter(|(workspace, at)| at.elapsed() >= idle && !self.host.tabs(workspace).visible).map(|(workspace, _)| workspace.clone()).collect();
+        let quiet: Vec<String> = self.used.lock().unwrap().iter().filter(|(_, at)| at.elapsed() >= idle).map(|(workspace, _)| workspace.clone()).collect();
+        let stale: Vec<String> = quiet.into_iter().filter(|workspace| !self.host.tabs(workspace).visible).collect();
         for workspace in &stale {
-            used.remove(workspace);
+            self.used.lock().unwrap().remove(workspace);
             self.host.close(workspace);
         }
         stale
@@ -214,7 +215,7 @@ impl Page<'_> {
     }
 
     fn until(&self, input: &Value, what: &str, ready: impl Fn() -> bool) -> Result<(), String> {
-        let wait = Duration::from_millis(input["timeout"].as_u64().unwrap_or(30_000));
+        let wait = Duration::from_millis(input["timeout"].as_u64().unwrap_or(30_000).min(LONGEST_WAIT));
         let deadline = Instant::now() + wait;
         while !ready() {
             if Instant::now() > deadline {

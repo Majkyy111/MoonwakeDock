@@ -42,6 +42,8 @@ const BUSY_SECONDS: f64 = 4.0;
 const STALE_TURN_SECONDS: f64 = 30.0;
 const OWNER_ONLY: [&str; 13] = ["/v1/workspaces", "/v1/workspaces/rename", "/v1/workspaces/delete", "/v1/accounts", "/v1/accounts/rename", "/v1/accounts/delete", "/v1/skills", "/v1/mcp", "/v1/providers", "/v1/providers/delete", "/v1/machines", "/v1/settings", "/v1/pick-folder"];
 const HISTORY_BYTES: usize = 4 << 20;
+const LISTING_WAIT: Duration = Duration::from_secs(2);
+const BROWSER_CHECK_TICKS: u64 = 30;
 const PORT: u16 = 8870;
 const BROWSER_IDLE: Duration = Duration::from_secs(900);
 const MCP_IDLE: Duration = Duration::from_secs(90);
@@ -156,6 +158,8 @@ struct SessionRecord {
     #[serde(default)]
     provider_id: Option<String>,
     #[serde(default)]
+    ended_reason: Option<String>,
+    #[serde(default)]
     transcript: Option<PathBuf>,
 }
 
@@ -248,10 +252,19 @@ impl App {
         };
         app.hub.set_servers(app.stored.lock().unwrap().mcp_servers.clone());
         let open: Vec<SessionRecord> = app.stored.lock().unwrap().sessions.iter().filter(|session| session.ended_at.is_none()).cloned().collect();
-        let lost: Vec<String> = open.iter().filter(|record| !resume || app.launch(record, true).is_err()).map(|record| record.id.clone()).collect();
+        let lost: Vec<(String, String)> = open
+            .iter()
+            .filter_map(|record| {
+                let why = if resume { format!("could not restart: {}", app.launch(record, true).err()?.1["error"].as_str().unwrap_or_default()) } else { "not restarted: resume was switched off".to_owned() };
+                Some((record.id.clone(), why))
+            })
+            .collect();
         let mut stored = app.stored.lock().unwrap();
-        for session in stored.sessions.iter_mut().filter(|session| lost.contains(&session.id)) {
-            session.ended_at = Some(now());
+        for session in stored.sessions.iter_mut() {
+            if let Some((_, why)) = lost.iter().find(|(id, _)| *id == session.id) {
+                session.ended_at = Some(now());
+                session.ended_reason = Some(why.clone());
+            }
         }
         app.save(&stored)?;
         drop(stored);
@@ -270,7 +283,7 @@ impl App {
                 .map(|id| {
                     let provider = stored.providers.iter().find(|provider| provider.id == *id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "that provider is gone"))?;
                     let key = unprotect(&provider.key).map_err(|_| failure(StatusCode::CONFLICT, "that provider's key cannot be read on this PC: enter it again"))?;
-                    Ok(Provider { base_url: provider.base_url.clone(), api_key: String::from_utf8_lossy(&key).into_owned(), model: record.model.clone().or_else(|| provider.models.first().cloned()), small_model: provider.models.last().cloned() })
+                    Ok(Provider { base_url: provider.base_url.clone(), api_key: String::from_utf8_lossy(&key).into_owned(), model: record.model.clone().or_else(|| provider.models.first().cloned()), small_model: provider.models.last().cloned(), ..Default::default() })
                 })
                 .transpose()?;
             let agent = record.agent_id != "shell";
@@ -384,18 +397,21 @@ impl App {
             "conversationTitle": running.and_then(|terminal| terminal.title()),
             "createdAt": session.created_at,
             "endedAt": session.ended_at,
+            "endedReason": session.ended_reason,
             "usage": usage,
         })
     }
 
     fn upkeep(&self) {
-        let terminals: Vec<(String, bool)> = self.terminals.lock().unwrap().iter().map(|(id, terminal)| (id.clone(), terminal.exit_code().is_some())).collect();
+        let exits: Vec<(String, Option<i32>)> = self.terminals.lock().unwrap().iter().map(|(id, terminal)| (id.clone(), terminal.exit_code())).collect();
+        let terminals: Vec<(String, bool)> = exits.iter().map(|(id, code)| (id.clone(), code.is_some())).collect();
         let mut stored = self.stored.lock().unwrap();
         let mut changed = false;
         for session in stored.sessions.iter_mut() {
             let Some((_, ended)) = terminals.iter().find(|(id, _)| *id == session.id) else { continue };
             if *ended && session.ended_at.is_none() {
                 session.ended_at = Some(now());
+                session.ended_reason = exits.iter().find(|(id, _)| *id == session.id).and_then(|(_, code)| *code).map(|code| format!("exited with code {code}"));
                 changed = true;
             }
             let transcript = self.usage(&session.id).and_then(|usage| usage.transcript).map(PathBuf::from);
@@ -428,7 +444,6 @@ impl App {
             self.hub.end_session(id);
         }
         self.terminals.lock().unwrap().retain(|id, _| !terminals.contains(&(id.clone(), true)));
-        self.browser.close_idle(BROWSER_IDLE);
     }
 }
 
@@ -471,9 +486,26 @@ async fn me(State(app): State<App>, Extension(caller): Extension<Caller>) -> Rep
     }
 }
 
-async fn agents(State(app): State<App>) -> Json<Value> {
-    let stored = app.stored.lock().unwrap();
-    Json(stored.sessions.iter().map(|session| app.describe(session, &stored)).collect())
+#[derive(Deserialize)]
+struct AgentsQuery {
+    machines: Option<String>,
+}
+
+async fn agents(State(app): State<App>, Query(query): Query<AgentsQuery>) -> Json<Value> {
+    let (mut all, machines): (Vec<Value>, Vec<Machine>) = {
+        let stored = app.stored.lock().unwrap();
+        (stored.sessions.iter().map(|session| app.describe(session, &stored)).collect(), stored.machines.clone())
+    };
+    let asked = machines.iter().filter(|_| query.machines.is_some()).map(|machine| delivery::remote(machine, "GET", "/v1/agents", None, LISTING_WAIT));
+    for (machine, answer) in machines.iter().zip(futures_util::future::join_all(asked).await) {
+        if let Ok((200, Value::Array(theirs))) = answer {
+            all.extend(theirs.into_iter().map(|mut session| {
+                session["machine"] = json!(machine.name);
+                session
+            }));
+        }
+    }
+    Json(json!(all))
 }
 
 async fn launch_options(State(app): State<App>) -> Json<Value> {
@@ -700,8 +732,8 @@ async fn set_machines(State(app): State<App>, Extension(caller): Extension<Calle
     if caller.0.is_some() {
         return Err(failure(StatusCode::FORBIDDEN, "only the owner sets other machines"));
     }
-    if let Some(bad) = list.iter().find(|machine| machine.name.trim().is_empty() || !machine.url.starts_with("http")) {
-        return Err(failure(StatusCode::BAD_REQUEST, format!("machine {:?} needs a name and an http address", bad.name)));
+    if let Some(bad) = list.iter().find(|machine| machine.name.trim().is_empty() || !machine.url.strip_prefix("http://").is_some_and(|host| !host.trim_end_matches('/').contains(['/', '[']))) {
+        return Err(failure(StatusCode::BAD_REQUEST, format!("machine {:?} needs a name and an address like http://192.168.1.4:8870", bad.name)));
     }
     let mut stored = app.stored.lock().unwrap();
     stored.machines = list;
@@ -853,6 +885,7 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
         token: new_id(),
         created_at: now(),
         ended_at: None,
+        ended_reason: None,
         model,
         system_prompt,
         account_id: input.account_id.filter(|_| input.provider_id.is_none()),
@@ -901,6 +934,7 @@ async fn resume_session(State(app): State<App>, Json(input): Json<SessionRef>) -
     let mut stored = app.stored.lock().unwrap();
     if let Some(session) = stored.sessions.iter_mut().find(|session| session.id == record.id) {
         session.ended_at = None;
+        session.ended_reason = None;
     }
     app.save(&stored).map_err(broken)?;
     Ok(Json(app.describe(&record, &stored)))
@@ -1201,16 +1235,20 @@ fn owner_token(data_dir: &Path) -> io::Result<String> {
 
 #[tokio::main]
 async fn serve(listener: std::net::TcpListener, token: &str, address: &str, data_dir: &Path) {
-    let app = App::open(token, &format!("http://{}", address.replace("0.0.0.0", "127.0.0.1")), data_dir, env::var_os("DOCKD_NO_RESUME").is_none()).expect("the data folder");
+    let app = App::open(token, &format!("http://{}", address.replace("0.0.0.0", "127.0.0.1")), data_dir, env::var_os("DOCKD_NO_RESUME").is_none() || env::var_os("DOCKD_DATA").is_none()).expect("the data folder");
     listener.set_nonblocking(true).expect("the listener");
     let listener = tokio::net::TcpListener::from_std(listener).expect("the listener");
     println!("dockd listening on http://{address}, data in {}", data_dir.display());
     tokio::spawn({
         let app = app.clone();
         async move {
-            loop {
+            for tick in 1u64.. {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 app.upkeep();
+                if tick % BROWSER_CHECK_TICKS == 0 {
+                    let browser = app.browser.clone();
+                    tokio::task::spawn_blocking(move || browser.close_idle(BROWSER_IDLE));
+                }
             }
         }
     });

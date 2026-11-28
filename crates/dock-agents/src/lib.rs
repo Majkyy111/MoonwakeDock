@@ -71,11 +71,14 @@ pub struct Tool {
     pub version: Option<String>,
 }
 
+#[derive(Default)]
 pub struct Provider {
     pub base_url: String,
     pub api_key: String,
     pub model: Option<String>,
     pub small_model: Option<String>,
+    pub effort: Option<String>,
+    pub compact_window: Option<u64>,
 }
 
 pub struct LaunchInput {
@@ -276,6 +279,8 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         let chosen = models.into_iter().chain([("ANTHROPIC_DEFAULT_HAIKU_MODEL", small), ("CLAUDE_CODE_SUBAGENT_MODEL", small)]).filter_map(|(name, model)| Some((name.to_string(), model?.clone())));
         env.extend([("ANTHROPIC_BASE_URL".into(), provider.base_url.clone()), ("ANTHROPIC_AUTH_TOKEN".into(), provider.api_key.clone()), ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), "1".into())]);
         env.extend(chosen);
+        env.extend(provider.effort.iter().map(|effort| ("CLAUDE_CODE_EFFORT_LEVEL".to_string(), effort.clone())));
+        env.extend(provider.compact_window.iter().map(|window| ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), window.to_string())));
     }
     let user_status = input.profile_dir.as_deref().filter(|_| input.agent_id == "claude").and_then(user_status_command);
     if let (Some(command), Some(shell)) = (user_status, status_shell()) {
@@ -997,7 +1002,7 @@ mod tests {
         assert!(!plain.env_remove.iter().any(|removed| removed == "ANTHROPIC_API_KEY"));
 
         launch.profile_dir = Some(dir.path().join("account"));
-        launch.provider = Some(Provider { base_url: "https://api.deepseek.com/anthropic".into(), api_key: "sk-secret-key".into(), model: Some("big".into()), small_model: None });
+        launch.provider = Some(Provider { base_url: "https://api.deepseek.com/anthropic".into(), api_key: "sk-secret-key".into(), model: Some("big".into()), small_model: None, effort: Some("max".into()), compact_window: Some(786_432) });
         let spec = prepare_launch(&launch).unwrap();
         let value = |name: &str| spec.env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
         let home = dir.path().join("providers").join("api.deepseek.com");
@@ -1016,13 +1021,14 @@ mod tests {
             assert_eq!(value(name), Some("big"), "{name}");
         }
         assert_eq!(value("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"), Some("1"));
+        assert_eq!((value("CLAUDE_CODE_EFFORT_LEVEL"), value("CLAUDE_CODE_AUTO_COMPACT_WINDOW")), (Some("max"), Some("786432")));
         assert!(spec.env_remove.iter().any(|removed| removed == "ANTHROPIC_API_KEY") && !spec.env_remove.iter().any(|removed| removed == "ANTHROPIC_AUTH_TOKEN"));
         assert!(!spec.args.iter().any(|arg| arg.contains("sk-secret-key")));
         let mut written = Vec::new();
         files_under(dir.path(), &mut written).unwrap();
         assert!(!written.is_empty() && written.iter().all(|file| !fs::read_to_string(file).unwrap_or_default().contains("sk-secret-key")));
 
-        launch.provider = Some(Provider { base_url: "http://127.0.0.1:8872".into(), api_key: "k".into(), model: None, small_model: Some("small".into()) });
+        launch.provider = Some(Provider { base_url: "http://127.0.0.1:8872".into(), api_key: "k".into(), small_model: Some("small".into()), ..Default::default() });
         let spec = prepare_launch(&launch).unwrap();
         let names: Vec<&str> = spec.env.iter().map(|(key, _)| key.as_str()).filter(|key| key.contains("MODEL")).collect();
         assert_eq!(names, ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"]);
