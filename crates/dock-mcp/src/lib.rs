@@ -21,7 +21,8 @@ use tokio::{
 };
 
 const PROTOCOL: &str = "2025-06-18";
-const LISTS: [&str; 4] = ["tools/list", "prompts/list", "resources/list", "resources/templates/list"];
+const CACHED: [&str; 6] = ["initialize", "server/discover", "tools/list", "prompts/list", "resources/list", "resources/templates/list"];
+const METHOD_NOT_FOUND: i64 = -32601;
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -123,7 +124,8 @@ impl Server {
         let safe: String = name.chars().map(|letter| if letter.is_ascii_alphanumeric() || "-_".contains(letter) { letter } else { '_' }).collect();
         let cache_file = cache_dir.join(format!("{safe}.json"));
         let stored: Value = fs::read(&cache_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        let cache = if stored["definition"] == definition { stored["answers"].as_object().cloned().unwrap_or_default() } else { Map::new() };
+        let mut cache = if stored["definition"] == definition { stored["answers"].as_object().cloned().unwrap_or_default() } else { Map::new() };
+        cache.retain(|_, reply| reply.get("result").is_some() || reply.get("error").is_some());
         Self {
             definition,
             cache_file,
@@ -144,11 +146,16 @@ impl Server {
         self.cache.lock().unwrap().get(method).cloned()
     }
 
-    fn remember(&self, method: &str, result: Option<Value>) {
+    fn remember(&self, method: &str, reply: Option<&Value>) {
         let mut cache = self.cache.lock().unwrap();
-        match result {
-            Some(result) => cache.insert(method.to_owned(), result),
-            None => cache.remove(method),
+        let kept = reply.and_then(|reply| {
+            let key = if reply["error"]["code"] == METHOD_NOT_FOUND { "error" } else { "result" };
+            reply.get(key).filter(|part| part.get("nextCursor").is_none()).map(|part| json!({ key: part }))
+        });
+        match kept {
+            Some(kept) => cache.insert(method.to_owned(), kept),
+            None if reply.is_none() => cache.remove(method),
+            None => return,
         };
         let pending = self.cache_file.with_extension("tmp");
         let stored = json!({ "definition": self.definition, "answers": *cache });
@@ -228,14 +235,13 @@ impl Server {
     async fn greet(&self, proc: &Proc, program: &str) -> Result<(), String> {
         let hello = json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "MoonwakeDock", "version": env!("CARGO_PKG_VERSION") } });
         let reply = tokio::time::timeout(START_TIMEOUT, proc.request(None, "initialize", Some(&hello))).await.map_err(|_| format!("{program} did not answer initialize"))??;
-        let result = reply.get("result").cloned().ok_or_else(|| format!("{program} refused initialize: {}", reply["error"]["message"]))?;
+        if reply.get("result").is_none() {
+            return Err(format!("{program} refused initialize: {}", reply["error"]["message"]));
+        }
         proc.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await?;
-        let lists_tools = result["capabilities"].get("tools").is_some();
-        self.remember("initialize", Some(result));
-        if lists_tools {
-            if let Some(tools) = proc.request(None, "tools/list", None).await?.get("result").filter(|result| result.get("nextCursor").is_none()) {
-                self.remember("tools/list", Some(tools.clone()));
-            }
+        self.remember("initialize", Some(&reply));
+        if reply["result"]["capabilities"].get("tools").is_some() {
+            self.remember("tools/list", Some(&proc.request(None, "tools/list", None).await?));
         }
         Ok(())
     }
@@ -247,8 +253,8 @@ impl Server {
         if self.definition.get("command").is_none() {
             return Err("this server is reached directly at its url, not through the hub".into());
         }
-        let cacheable = method == "initialize" || LISTS.contains(&method) && params.is_none_or(|params| params.get("cursor").is_none());
-        let from_cache = || self.cached(method).filter(|_| cacheable).map(|result| json!({ "result": result }));
+        let cacheable = CACHED.contains(&method) && params.is_none_or(|params| params.get("cursor").is_none());
+        let from_cache = || self.cached(method).filter(|_| cacheable);
         if let Some(reply) = from_cache() {
             return Ok(reply);
         }
@@ -259,9 +265,7 @@ impl Server {
         }
         let reply = proc.request(Some((session.to_owned(), id.to_string())), method, params).await?;
         if cacheable {
-            if let Some(result) = reply.get("result").filter(|result| result.get("nextCursor").is_none()) {
-                self.remember(method, Some(result.clone()));
-            }
+            self.remember(method, Some(&reply));
         }
         Ok(reply)
     }
@@ -412,7 +416,7 @@ impl Hub {
                     processes,
                     streams: server.listeners.lock().unwrap().iter().filter(|(_, stream)| !stream.is_closed()).count(),
                     last_used_ms: server.last_used.lock().unwrap().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map(|at| at.as_millis() as u64),
-                    tools: server.cached("tools/list").and_then(|list| list["tools"].as_array().map(Vec::len)),
+                    tools: server.cached("tools/list").and_then(|list| list["result"]["tools"].as_array().map(Vec::len)),
                     starts: server.starts.load(Ordering::Relaxed),
                 }
             })

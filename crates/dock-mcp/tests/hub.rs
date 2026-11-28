@@ -49,6 +49,8 @@ async fn lists_come_from_the_cache_without_a_process() {
     assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 3);
     let status = test_status(&first);
     assert!(status.running && status.starts == 1 && status.last_used_ms.is_some());
+    let discover = json!({ "jsonrpc": "2.0", "id": 9, "method": "server/discover", "params": { "_meta": {} } });
+    assert_eq!(first.handle_for("test", "", discover.clone()).await.unwrap()["error"]["code"], -32601);
     drop(first);
 
     let second = hub(cache.path());
@@ -57,6 +59,7 @@ async fn lists_come_from_the_cache_without_a_process() {
     assert!(second.handle_for("test", "", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.is_none());
     let listed = second.handle_for("test", "", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await.unwrap();
     assert_eq!(listed["result"]["tools"][1]["name"], "echo");
+    assert_eq!(second.handle_for("test", "", discover).await.unwrap()["error"]["code"], -32601);
     assert_eq!(second.handle_for("test", "", json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })).await.unwrap()["result"], json!({}));
     assert_eq!(test_status(&second), ServerStatus { name: "test".into(), kind: "stdio", running: false, processes: 0, streams: 0, last_used_ms: None, tools: Some(3), starts: 0 });
 
