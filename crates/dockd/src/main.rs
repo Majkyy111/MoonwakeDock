@@ -40,6 +40,7 @@ use std::{
 const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
 const STALE_TURN_SECONDS: f64 = 30.0;
+const OWNER_ONLY: [&str; 13] = ["/v1/workspaces", "/v1/workspaces/rename", "/v1/workspaces/delete", "/v1/accounts", "/v1/accounts/rename", "/v1/accounts/delete", "/v1/skills", "/v1/mcp", "/v1/providers", "/v1/providers/delete", "/v1/machines", "/v1/settings", "/v1/pick-folder"];
 const HISTORY_BYTES: usize = 4 << 20;
 const PORT: u16 = 8870;
 const BROWSER_IDLE: Duration = Duration::from_secs(900);
@@ -113,6 +114,28 @@ struct Machine {
     token: String,
 }
 
+mod sealed_machines {
+    use super::{protect, unprotect, Machine};
+    use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Sealed {
+        id: String,
+        name: String,
+        url: String,
+        key: Vec<u8>,
+    }
+
+    pub fn serialize<S: Serializer>(machines: &[Machine], serializer: S) -> Result<S::Ok, S::Error> {
+        let sealed: Result<Vec<Sealed>, _> = machines.iter().map(|machine| Ok(Sealed { id: machine.id.clone(), name: machine.name.clone(), url: machine.url.clone(), key: protect(machine.token.as_bytes()).map_err(S::Error::custom)? })).collect();
+        sealed?.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Machine>, D::Error> {
+        Vec::<Sealed>::deserialize(deserializer)?.into_iter().map(|sealed| Ok(Machine { id: sealed.id, name: sealed.name, url: sealed.url, token: String::from_utf8(unprotect(&sealed.key).map_err(D::Error::custom)?).map_err(D::Error::custom)? })).collect()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionRecord {
@@ -158,7 +181,7 @@ struct Stored {
     mcp_servers: serde_json::Map<String, Value>,
     #[serde(default)]
     discord_presence: bool,
-    #[serde(default)]
+    #[serde(default, with = "sealed_machines")]
     machines: Vec<Machine>,
     #[serde(default)]
     allow_lan: bool,
@@ -410,21 +433,25 @@ impl App {
 }
 
 async fn authorize(State(app): State<App>, mut request: Request, next: Next) -> Response {
+    let remote = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|remote| remote.0.ip());
+    if remote.is_some_and(|remote| !lan::private(remote)) {
+        return failure(StatusCode::FORBIDDEN, "MoonwakeDock only answers this PC and its own network").into_response();
+    }
     let header = request.headers().get(AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer "));
-    let query = request.uri().query().and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("token=")));
+    let query = request.uri().query().filter(|_| request.uri().path() == "/v1/terminal/ws").and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("token=")));
     let sent = header.or(query).unwrap_or("").to_owned();
     let sent = sent.as_str();
-    let remote = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|remote| remote.0.ip());
     let caller = if sent == &*app.admin_token {
-        if remote.is_some_and(|remote| !lan::private(remote)) {
-            return failure(StatusCode::FORBIDDEN, "the owner token is only accepted from this network").into_response();
-        }
         Some(Caller(None))
-    } else {
+    } else if remote.is_none_or(|remote| remote.is_loopback()) {
         let stored = app.stored.lock().unwrap();
         stored.sessions.iter().find(|session| !sent.is_empty() && session.token == sent && session.ended_at.is_none()).map(|session| Caller(Some(session.id.clone())))
+    } else {
+        None
     };
+    let owner_only = request.method() == axum::http::Method::POST && OWNER_ONLY.contains(&request.uri().path());
     match caller {
+        Some(Caller(Some(_))) if owner_only => failure(StatusCode::FORBIDDEN, "only the owner changes that").into_response(),
         Some(caller) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
@@ -1244,6 +1271,8 @@ mod tests {
         let id = created["sessionId"].as_str().unwrap().to_owned();
         let token = app.record(&id).unwrap().token;
         let (_, seen) = call(&app, "GET", "/v1/mcp", &token, Value::Null).await;
+        assert_eq!(call(&app, "POST", "/v1/mcp", &token, json!({})).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&app, "GET", &format!("/v1/state?token={token}"), "", Value::Null).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!((seen["servers"][0]["name"].as_str(), seen["servers"][0]["running"].as_bool(), seen["definitions"].is_null()), (Some("demo"), Some(false), true));
         assert_eq!(call(&app, "GET", "/v1/mcp", "owner", Value::Null).await.1["definitions"]["demo"]["headers"]["Authorization"], "hidden");
         let (status, reply) = call(&app, "POST", "/mcp/nope", &token, json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" })).await;
@@ -1298,7 +1327,10 @@ mod tests {
         assert_eq!((kept[0]["name"].as_str(), kept[0]["hasKey"].as_bool(), kept.as_array().unwrap().len()), (Some("Deeper"), Some(true), 1));
         assert_eq!(call(&app, "POST", "/v1/providers/delete", "owner", json!({ "id": listed[0]["id"] })).await.1, json!([]));
         let (status, saved) = call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "MiniPC", "url": "http://192.168.1.4:8870", "token": "secret" }])).await;
-        assert_eq!((status, saved[0]["name"].as_str()), (StatusCode::OK, Some("MiniPC")), "{saved}");
+        assert_eq!((status, saved[0]["name"].as_str(), saved[0]["token"].as_str()), (StatusCode::OK, Some("MiniPC"), Some("secret")), "{saved}");
+        assert!(!fs::read_to_string(data.path().join("state.json")).unwrap().contains("secret"));
+        let reopened = App::open("owner", "http://127.0.0.1:1", data.path(), false).unwrap();
+        assert_eq!(call(&reopened, "GET", "/v1/machines", "owner", Value::Null).await.1[0]["token"], "secret");
         assert_eq!(call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "", "url": "x", "token": "" }])).await.0, StatusCode::BAD_REQUEST);
 
         let (status, workspace) = call(&app, "POST", "/v1/workspaces", "owner", json!({ "name": "Test space", "folder": data.path() })).await;
