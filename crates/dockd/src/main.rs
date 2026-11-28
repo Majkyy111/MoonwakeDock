@@ -98,11 +98,15 @@ struct StoredProvider {
     base_url: String,
     models: Vec<String>,
     key: Vec<u8>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    compact_window: Option<u64>,
 }
 
 impl StoredProvider {
     fn shown(&self) -> Value {
-        json!({ "id": self.id, "name": self.name, "baseUrl": self.base_url, "models": self.models, "hasKey": !self.key.is_empty() })
+        json!({ "id": self.id, "name": self.name, "baseUrl": self.base_url, "models": self.models, "hasKey": !self.key.is_empty(), "effort": self.effort, "compactWindow": self.compact_window })
     }
 }
 
@@ -283,7 +287,7 @@ impl App {
                 .map(|id| {
                     let provider = stored.providers.iter().find(|provider| provider.id == *id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "that provider is gone"))?;
                     let key = unprotect(&provider.key).map_err(|_| failure(StatusCode::CONFLICT, "that provider's key cannot be read on this PC: enter it again"))?;
-                    Ok(Provider { base_url: provider.base_url.clone(), api_key: String::from_utf8_lossy(&key).into_owned(), model: record.model.clone().or_else(|| provider.models.first().cloned()), small_model: provider.models.last().cloned(), ..Default::default() })
+                    Ok(Provider { base_url: provider.base_url.clone(), api_key: String::from_utf8_lossy(&key).into_owned(), model: record.model.clone().or_else(|| provider.models.first().cloned()), small_model: provider.models.last().cloned(), effort: provider.effort.clone(), compact_window: provider.compact_window })
                 })
                 .transpose()?;
             let agent = record.agent_id != "shell";
@@ -684,6 +688,8 @@ struct ProviderInput {
     #[serde(default)]
     models: Vec<String>,
     api_key: Option<String>,
+    effort: Option<String>,
+    compact_window: Option<u64>,
 }
 
 fn owner(caller: &Caller) -> Result<(), Failure> {
@@ -708,7 +714,7 @@ async fn set_provider(State(app): State<App>, Extension(caller): Extension<Calle
     let id = input.id.unwrap_or_else(new_id);
     let key = key.or_else(|| stored.providers.iter().find(|provider| provider.id == id).map(|provider| provider.key.clone())).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "enter the provider's API key"))?;
     stored.providers.retain(|provider| provider.id != id);
-    stored.providers.push(StoredProvider { id, name: input.name.trim().into(), base_url: input.base_url.trim().trim_end_matches('/').into(), models, key });
+    stored.providers.push(StoredProvider { id, name: input.name.trim().into(), base_url: input.base_url.trim().trim_end_matches('/').into(), models, key, effort: input.effort.filter(|effort| !effort.trim().is_empty()), compact_window: input.compact_window });
     app.save(&stored).map_err(broken)?;
     Ok(Json(stored.providers.iter().map(StoredProvider::shown).collect()))
 }

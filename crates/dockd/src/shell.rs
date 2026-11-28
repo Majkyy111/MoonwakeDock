@@ -299,7 +299,7 @@ fn answer(spaces: &mut HashMap<String, Space>, workspace: &str, input: &Value) -
                 accepted.and_then(|()| deferral.Complete())
             };
             answered.map_err(|error| error.message())?;
-            if let Some(last) = spaces.get_mut(workspace).and_then(|space| space.dialogs.last_mut()) {
+            if let Some(last) = spaces.get_mut(workspace).and_then(|space| space.dialogs.iter_mut().rfind(|dialog| dialog["answer"] == "waiting")) {
                 last["answer"] = json!(if op == "accept" { "accepted" } else { "dismissed" });
             }
         }
