@@ -63,8 +63,8 @@
   .row { display: flex; align-items: center; gap: 9px; padding: 7px 6px 7px 10px; border-radius: var(--control); cursor: pointer; transition: background var(--fast), box-shadow var(--fast); }
   .row:hover { background: var(--fill); }
   .row.open { background: var(--fill-2); box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
-  .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
-  .row .model { font-size: 10.5px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+  .row .name { flex: 1 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+  .row .model { flex: 0 1 auto; min-width: 0; font-size: 10.5px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
   .row .x { opacity: 0; transition: opacity var(--fast), background var(--fast), color var(--fast); }
   .row:hover .x { opacity: 1; }
   .none { padding: 5px 10px; color: var(--text-3); font-size: 12px; }
@@ -126,6 +126,21 @@
   .tab .label { flex: 0 100 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
   #split { height: 30px; color: var(--text-2); }
   #split.on { color: #111114; background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); font-weight: 650; }
+  #win { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px 0 7px; }
+  #win button { position: relative; display: grid; place-items: center; width: 13px; height: 13px; padding: 0; color: rgba(0,0,0,.62); background: var(--dot); box-shadow: inset 0 0 0 .5px rgba(0,0,0,.3); filter: saturate(.6) brightness(.78); transition: filter var(--fast), background var(--fast); }
+  #win button::before { content: ""; position: absolute; inset: -6px -4px; }
+  #win svg { width: 13px; height: 13px; opacity: 0; transition: opacity var(--fast); }
+  #win [data-do=minimize] { --dot: #febc2e; }
+  #win [data-do=maximize] { --dot: #28c840; }
+  #win [data-do=close] { --dot: #ff5f57; }
+  html.away #win:not(:hover) button { background: rgba(255,255,255,.24); }
+  #win:hover button, html.away #win button { filter: none; }
+  #win:hover svg { opacity: 1; }
+  html.max body { padding: 0; }
+  html.max #side { border-radius: 0; }
+  html.max #tabs { border-radius: 0 0 0 14px; }
+  html.max #send { border-radius: 14px 0 0 0; }
+  html.max #panes > :nth-last-child(1 of :not([hidden])) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
   #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: var(--gap); }
   #panes.two { grid-template-columns: 1fr 1fr; }
   #panes.roomy { grid-template-columns: 1fr clamp(300px, 22vw, 400px); }
@@ -204,7 +219,7 @@
   dialog label small, .hintline { color: var(--text-3); font-size: 12px; }
   #launch .adder { margin: -4px 0 14px; }
   .via { flex: none; font-size: 11px; font-weight: 650; color: var(--busy); background: color-mix(in srgb, var(--busy) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--busy) 40%, transparent); border-radius: 7px; padding: 1px 7px; white-space: nowrap; }
-  .row .via { max-width: 84px; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; }
+  .row .via { flex: 0 1 auto; min-width: 0; max-width: 84px; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; }
   .version { margin-top: 18px; color: var(--text-3); font-size: 12px; }
   dialog input, dialog select, dialog textarea { font-size: 13px; }
   dialog textarea { resize: vertical; font-family: var(--mono); }
@@ -248,6 +263,8 @@
   .switch input:checked::after { transform: translateX(16px); }
   #editor { margin-top: 4px; }
   #editor textarea { width: 100%; }
+  #editor details { margin-bottom: 12px; }
+  #editor summary { margin-bottom: 10px; color: var(--text-2); cursor: pointer; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.985); } }
   @keyframes slide { from { opacity: 0; transform: translateX(14px); } }
   @keyframes flip { from { opacity: .15; transform: scale(.82); } }
@@ -271,7 +288,13 @@
   </div>
 </aside>
 <main>
-  <div id="tabs" class="glass"><div id="tabList"></div><button id="split" title="Two terminals side by side (Alt+\)">Split</button></div>
+  <div id="tabs" class="glass"><div id="tabList"></div><button id="split" title="Two terminals side by side (Alt+\)">Split</button>
+    <div id="win" hidden>
+      <button data-do="minimize" title="Minimise"><svg viewBox="0 0 13 13"><path d="M3.2 6.5h6.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+      <button data-do="maximize" title="Maximise"><svg viewBox="0 0 13 13"><path d="M3.8 3.8h4.4L3.8 8.2zM9.2 9.2H4.8l4.4-4.4z" fill="currentColor"/></svg></button>
+      <button data-do="close" title="Close to the tray"><svg viewBox="0 0 13 13"><path d="M4 4l5 5M9 4l-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+    </div>
+  </div>
   <div id="panes">
     <section class="pane focus" data-pane="0"><div class="bar"></div><div class="host"></div></section>
     <section class="pane" data-pane="1" hidden><div class="bar"></div><div class="host"></div></section>
@@ -434,7 +457,7 @@ const shortModel = (session) => modelOf(session).replace(/^claude-/, "");
 const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const day = (seconds) => new Date(seconds * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
 const remember = () => localStorage.setItem("dockLayout", JSON.stringify({ tabs, panes, split, focus }));
-const aim = (index) => { if (focus === index) return; focus = index; remember(); chrome(); };
+const aim = (index) => { if (focus === index) return; focus = index; remember(); drawChrome(); };
 const changed = (session) => lastState.has(session.sessionId) && lastState.get(session.sessionId) !== stateOf(session);
 
 function copy(term) {
@@ -569,7 +592,7 @@ function layout() {
   });
   for (const [id, one] of open) if (!panes.includes(id)) $("park").append(one.el);
   remember();
-  chrome();
+  drawChrome();
   requestAnimationFrame(refit);
 }
 
@@ -613,7 +636,7 @@ function bars(animate) {
     bar.append(node("span", "dot " + state), label, node("span", "model full", modelOf(session)), node("span", "model short", shortModel(session)));
     if (session.providerName) bar.append(Object.assign(node("span", "via", session.providerName), { title: `Runs on ${session.providerName}, not on Claude's own login` }));
     if (machine.id !== LOCAL) bar.append(node("span", "where", machine.name));
-    bar.append(node("span", "fact", session.providerName ? "provider key" : session.accountName || "default login"), Object.assign(node("span", "folder", session.workingFolder), { title: session.workingFolder }));
+    bar.append(node("span", "fact", session.providerName ? "provider key" : session.accountName || "default login"), Object.assign(node("span", "folder", session.workingFolder.split(/[\\/]/).filter(Boolean).slice(-2).join("\\")), { title: session.workingFolder }));
     if (session.live) bar.append(node("span", "fact" + (context >= 85 ? " full" : context >= 60 ? " hot" : ""), context == null ? "context n/a" : `context ${Math.round(context)}%`));
     bar.append(node("span", "state " + state + (animate && changed(session) ? " flip" : ""), session.live ? STATE_TEXT[state] : `ended ${session.endedAt ? clock(session.endedAt) : ""}`));
     if (!session.live && session.endedReason) bar.append(Object.assign(node("span", "fact", session.endedReason), { title: session.endedReason }));
@@ -656,14 +679,14 @@ async function browsers() {
   if (!machine.online || document.hidden) return;
   await Promise.all(machine.spaces.map(async (space) => { try { machine.browsers.set(space.id, await api(`/v1/browser?workspaceId=${space.id}`, null, machine)); } catch { machine.browsers.delete(space.id); } }));
   const now = JSON.stringify([...machine.browsers]);
-  if (now !== machine.browsersDrawn) { machine.browsersDrawn = now; drawn = ""; chrome(); }
+  if (now !== machine.browsersDrawn) { machine.browsersDrawn = now; drawn = ""; drawChrome(); }
 }
 
-function chrome() {
+function drawChrome() {
   const machine = at(), tree = $("tree"), where = $("where");
   where.hidden = machines.size < 2;
   where.replaceChildren(...[...machines.values()].map((one) => {
-    const pick = button("", () => { here = one.id; localStorage.setItem("dockMachine", here); drawn = ""; chrome(); mail(); }, one.id === here ? "on" : "");
+    const pick = button("", () => { here = one.id; localStorage.setItem("dockMachine", here); drawn = ""; drawChrome(); mail(); }, one.id === here ? "on" : "");
     pick.append(node("span", "dot " + (one.online ? "waiting" : "")), one.name);
     pick.title = one.online ? one.url || "this computer" : `${one.name} does not answer`;
     return pick;
@@ -682,7 +705,7 @@ function chrome() {
     tree.append(head, ...webRows(machine, space), ...running.map(sessionRow));
     if (!running.length) tree.append(node("div", "none", "No running sessions. Press + to start one."));
     if (ended.length) {
-      const key = machine.id + space.id, fold = button(`Ended (${ended.length})`, () => { unfolded.has(key) ? unfolded.delete(key) : unfolded.add(key); drawn = ""; chrome(); }, "fold" + (unfolded.has(key) ? " on" : ""));
+      const key = machine.id + space.id, fold = button(`Ended (${ended.length})`, () => { unfolded.has(key) ? unfolded.delete(key) : unfolded.add(key); drawn = ""; drawChrome(); }, "fold" + (unfolded.has(key) ? " on" : ""));
       tree.append(fold);
       if (unfolded.has(key)) tree.append(...ended.slice(0, ENDED_SHOWN).map(sessionRow));
     }
@@ -911,7 +934,7 @@ async function refresh() {
   }
   const now = JSON.stringify([here, [...unfolded], [...machines.values()].map((machine) => [machine.name, machine.online, machine.spaces,
     machine.sessions.map((one) => [one.sessionId, one.name, stateOf(one), modelOf(one), one.accountName, one.workspaceId, one.workingFolder, one.endedAt, one.endedReason, one.conversationTitle, one.providerName, Math.min(90, Math.floor((one.secondsSinceOutput || 0) / 60)), Math.round(one.usage?.context?.used_percentage ?? -1)])])]);
-  if (tabs.some((id) => !byId(id))) layout(); else if (now !== drawn) chrome();
+  if (tabs.some((id) => !byId(id))) layout(); else if (now !== drawn) drawChrome();
   drawn = now;
 }
 async function mail() {
@@ -1067,17 +1090,19 @@ async function providersPart(body) {
   const edit = (provider) => {
     const name = typed("Name", provider?.name), url = typed("Address of the Anthropic-format endpoint", provider?.baseUrl), key = Object.assign(typed(provider?.hasKey ? "Leave empty to keep the stored key" : "API key"), { type: "password" });
     const models = Object.assign(node("textarea"), { rows: 4, spellcheck: false, placeholder: "One model name per line; the first is the default", value: (provider?.models || []).join("\n") });
-    const actions = node("div", "adder");
+    const effort = typed("Empty = the provider's default", provider?.effort || ""), room = Object.assign(typed("Empty = Claude Code's default", provider?.compactWindow || ""), { type: "number", min: 1 });
+    const more = Object.assign(node("details"), { open: !!(provider?.effort || provider?.compactWindow) }), actions = node("div", "adder");
+    more.append(node("summary", "", "Advanced"), field("Effort, for example max", effort), field("Compact the conversation at this many tokens", room));
     actions.append(button("Save", () => act(warn, async () => {
       const wanted = models.value.split("\n").map((line) => line.trim()).filter(Boolean);
       if (!name.value.trim() || !/^https?:\/\//.test(url.value.trim())) throw new Error("Give a name and an address that starts with http:// or https://");
       if (!wanted.length) throw new Error("List at least one model name");
-      known = await api("/v1/providers", { ...(provider ? { id: provider.id } : {}), name: name.value.trim(), baseUrl: url.value.trim().replace(/\/+$/, ""), models: wanted, ...(key.value ? { apiKey: key.value } : {}) });
+      known = await api("/v1/providers", { ...(provider ? { id: provider.id } : {}), name: name.value.trim(), baseUrl: url.value.trim().replace(/\/+$/, ""), models: wanted, effort: effort.value.trim() || null, compactWindow: Number(room.value) || null, ...(key.value ? { apiKey: key.value } : {}) });
       editor.replaceChildren();
       draw();
     }), "primary"), button("Cancel", () => editor.replaceChildren()));
-    if (!provider) actions.append(button("DeepSeek", () => { name.value = "DeepSeek"; url.value = "https://api.deepseek.com/anthropic"; models.focus(); }));
-    editor.replaceChildren(field("Name", name), field("Address", url), field("API key", key), field("Models", models), actions);
+    if (!provider) actions.append(button("DeepSeek", () => { name.value = "DeepSeek"; url.value = "https://api.deepseek.com/anthropic"; models.value = "deepseek-flash[1m]\ndeepseek-flash"; effort.value = "max"; room.value = 786432; more.open = true; key.focus(); }));
+    editor.replaceChildren(field("Name", name), field("Address", url), field("API key", key), field("Models", models), more, actions);
     name.focus();
   };
   const draw = () => {
@@ -1092,7 +1117,7 @@ async function providersPart(body) {
 async function machinesPart(body) {
   const warn = node("p", "bad"), list = node("div", "rows"), editor = Object.assign(node("div"), { id: "editor" }), local = machines.get(LOCAL);
   let known = await api("/v1/machines", null, local);
-  const save = async (next) => { known = await api("/v1/machines", next, local); await loadMachines(); await refresh(); drawn = ""; chrome(); editor.replaceChildren(); draw(); };
+  const save = async (next) => { known = await api("/v1/machines", next, local); await loadMachines(); await refresh(); drawn = ""; drawChrome(); editor.replaceChildren(); draw(); };
   const edit = (machine) => {
     const name = typed("Name, for example MiniPC", machine?.name), url = typed("Address, for example http://192.168.1.4:8870", machine?.url), key = Object.assign(typed(machine ? "Leave empty to keep the token" : "Owner token of that machine"), { type: "password" });
     const actions = node("div", "adder");
@@ -1114,7 +1139,7 @@ async function machinesPart(body) {
     }));
     list.firstChild.prepend(node("span", "dot waiting"));
   };
-  body.append(node("p", "", "Other computers that run MoonwakeDock. This window talks to each one directly, so it must be reachable on your network. Its token is the owner token from that machine."), list, button("Add a machine", () => edit(null)), editor);
+  body.append(node("p", "", "Other computers that run MoonwakeDock. This window talks to each one directly, so it must be reachable on your network. Its token is the owner token from that machine."), node("p", "hintline", "Agents on this PC can message agents on the machines listed here."), list, button("Add a machine", () => edit(null)), editor);
   body.append(node("h3", "sub", "This PC"));
   toggle(body, "Let other PCs on my network connect", "allowLan", await api("/v1/settings", {}, local), local, warn, ["Only on a home network you trust: the connection is not encrypted.", "Windows will ask for permission to change the firewall.", "Takes effect after restarting MoonwakeDock."]);
   body.append(warn);
@@ -1173,6 +1198,19 @@ const KEYS = {
 };
 $("setClose").onclick = () => $("settings").close();
 
+window.dockWindow = ({ maximized, focused }) => {
+  document.documentElement.classList.toggle("max", maximized);
+  document.documentElement.classList.toggle("away", !focused);
+  $("win").children[1].title = maximized ? "Restore" : "Maximise";
+  requestAnimationFrame(refit);
+};
+if (window.ipc) {
+  $("win").hidden = false;
+  for (const dot of $("win").children) dot.onclick = () => window.ipc.postMessage(dot.dataset.do);
+  addEventListener("mousedown", (event) => {
+    if (event.button === 0 && (event.target.closest("#brand") || event.target === $("tabs") || event.target === $("tabList"))) window.ipc.postMessage(event.detail === 2 ? "maximize" : "drag");
+  });
+}
 $("split").onclick = () => { split = !split; if (split && !panes[1]) panes[1] = tabs.find((id) => !panes.includes(id)) || null; layout(); };
 document.querySelectorAll(".pane").forEach((pane, index) => pane.addEventListener("pointerdown", () => aim(index)));
 addEventListener("resize", () => { refit(); board(); });
@@ -1186,7 +1224,7 @@ document.addEventListener("keydown", (event) => {
   if (!rule) return;
   event.preventDefault();
   rule[3](key);
-  chrome();
+  drawChrome();
 });
 
 guard(async () => { await loadMachines(); await refresh(); layout(); open.get(panes[focus])?.term.focus(); await mail(); await browsers(); })();

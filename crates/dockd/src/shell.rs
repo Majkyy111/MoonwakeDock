@@ -6,7 +6,10 @@ use std::{
     ffi::c_void,
     fs,
     path::Path,
-    sync::{mpsc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 use tao::{
@@ -14,7 +17,7 @@ use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
-    window::{Icon, Window, WindowBuilder},
+    window::{Icon, ResizeDirection, Window, WindowBuilder},
 };
 use webview2_com::{
     take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DownloadStartingEventHandler,
@@ -40,6 +43,20 @@ const BROWSER_WAIT: Duration = Duration::from_secs(30);
 const DIALOGS: [&str; 4] = ["alert", "confirm", "prompt", "beforeunload"];
 const DIALOGS_KEPT: usize = 20;
 const DOWNLOADS: [&str; 3] = ["in progress", "interrupted", "completed"];
+const NCCALCSIZE: u32 = 0x0083;
+const NCACTIVATE: u32 = 0x0086;
+const FRAME_CHANGED: u32 = 0x0020 | 0x0010 | 0x0004;
+const KEEP_PLACE: u32 = 0x0002 | 0x0001;
+const TOP_EDGE: &str = r#"(() => {
+  if (window.top !== window || !window.ipc) return;
+  const edge = event => window.__dockMaximized || event.clientY > 4 ? "" : event.clientX < 10 ? "nw" : event.clientX > innerWidth - 10 ? "ne" : "n";
+  const cursors = { n: "ns-resize", nw: "nwse-resize", ne: "nesw-resize" };
+  addEventListener("mousemove", event => { document.documentElement.style.cursor = cursors[edge(event)] || ""; }, true);
+  addEventListener("mousedown", event => {
+    const at = edge(event);
+    if (at && event.button === 0) { event.preventDefault(); event.stopPropagation(); window.ipc.postMessage("resize-" + at); }
+  }, true);
+})()"#;
 
 extern "system" {
     fn CreateEventW(security: *const c_void, manual_reset: i32, signalled: i32, name: *const u16) -> isize;
@@ -47,6 +64,34 @@ extern "system" {
     fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
     fn GetLastError() -> u32;
     fn ShowWindow(window: isize, command: i32) -> i32;
+    fn IsZoomed(window: isize) -> i32;
+    fn SetWindowPos(window: isize, after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
+}
+
+#[link(name = "comctl32")]
+extern "system" {
+    fn SetWindowSubclass(window: isize, procedure: unsafe extern "system" fn(isize, u32, usize, isize, usize, usize) -> isize, id: usize, data: usize) -> i32;
+    fn DefSubclassProc(window: isize, message: u32, wparam: usize, lparam: isize) -> isize;
+}
+
+unsafe extern "system" fn frameless(window: isize, message: u32, wparam: usize, lparam: isize, _: usize, _: usize) -> isize {
+    match message {
+        NCCALCSIZE if wparam != 0 => {
+            let client = lparam as *mut [i32; 4];
+            let [left, top, ..] = *client;
+            let answer = DefSubclassProc(window, message, wparam, lparam);
+            (*client)[1] = top + if IsZoomed(window) != 0 { (*client)[0] - left } else { 0 };
+            answer
+        }
+        NCACTIVATE => {
+            ACTIVE.store(wparam != 0, Ordering::Relaxed);
+            if let Some(ui) = UI.get() {
+                let _ = ui.lock().unwrap().send_event(Wake::Changed);
+            }
+            DefSubclassProc(window, message, wparam, lparam)
+        }
+        _ => DefSubclassProc(window, message, wparam, lparam),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -64,6 +109,9 @@ enum Wake {
     Loaded,
     Open,
     Quit,
+    Close,
+    Changed,
+    Frame(String),
     Browser(Ask),
 }
 
@@ -101,6 +149,7 @@ struct Space {
 
 static UI: OnceLock<Mutex<EventLoopProxy<Wake>>> = OnceLock::new();
 static BLOCKED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static MANUAL: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -422,7 +471,7 @@ fn instance_name(url: &str) -> Vec<u16> {
 }
 
 fn measured(window: &Window) -> Option<Placement> {
-    let (position, size) = (window.outer_position().ok()?, window.inner_size());
+    let (position, size) = (window.outer_position().ok()?, window.outer_size());
     let fills = window.current_monitor().is_some_and(|monitor| size.width >= monitor.size().width);
     (!fills && !window.is_maximized() && !window.is_minimized() && size.width > 0).then_some(Placement { x: position.x, y: position.y, width: size.width, height: size.height, maximized: false })
 }
@@ -432,6 +481,11 @@ fn page(window: &Window, url: &str, profile: &Path, proxy: EventLoopProxy<Wake>)
     let built = wry::WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color((0, 0, 0, 255))
         .with_clipboard(true)
+        .with_initialization_script(TOP_EDGE)
+        .with_ipc_handler({
+            let proxy = proxy.clone();
+            move |message| drop(proxy.send_event(if message.body() == "close" { Wake::Close } else { Wake::Frame(message.body().clone()) }))
+        })
         .with_on_page_load_handler(move |event, _| {
             if matches!(event, wry::PageLoadEvent::Finished) {
                 let _ = proxy.send_event(Wake::Loaded);
@@ -445,6 +499,27 @@ fn page(window: &Window, url: &str, profile: &Path, proxy: EventLoopProxy<Wake>)
             crate::install::tell_failure(&format!("{TITLE} could not open its window: {problem}. It needs the Microsoft Edge WebView2 Runtime."));
             None
         }
+    }
+}
+
+fn frame(window: &Window, wanted: &str) {
+    let edge = match wanted {
+        "drag" => return drop(window.drag_window()),
+        "minimize" => return window.set_minimized(true),
+        "maximize" => return window.set_maximized(!window.is_maximized()),
+        "resize-n" => ResizeDirection::North,
+        "resize-nw" => ResizeDirection::NorthWest,
+        "resize-ne" => ResizeDirection::NorthEast,
+        _ => return,
+    };
+    let _ = window.drag_resize_window(edge);
+}
+
+fn tell(view: &Option<(wry::WebView, wry::WebContext)>, window: &Window, told: &mut Option<(bool, bool)>) {
+    let now = (window.is_maximized(), ACTIVE.load(Ordering::Relaxed));
+    if let Some((page, _)) = view.as_ref().filter(|_| *told != Some(now)) {
+        let (maximized, focused) = now;
+        *told = page.evaluate_script(&format!("window.__dockMaximized = {maximized}; window.dockWindow && window.dockWindow({{ maximized: {maximized}, focused: {focused} }})")).ok().map(|()| now);
     }
 }
 
@@ -482,6 +557,13 @@ pub fn window(url: &str, data_dir: &Path) {
         None => builder.with_inner_size(LogicalSize::new(1400.0, 900.0)),
     };
     let window = builder.build(&event_loop).expect("the window");
+    unsafe {
+        SetWindowSubclass(window.hwnd(), frameless, 1, 0);
+        match restored {
+            Some(placed) => SetWindowPos(window.hwnd(), 0, placed.x, placed.y, placed.width as i32, placed.height as i32, FRAME_CHANGED),
+            None => SetWindowPos(window.hwnd(), 0, 0, 0, 0, 0, FRAME_CHANGED | KEEP_PLACE),
+        };
+    }
     let (url, profile, proxy) = (url.to_owned(), data_dir.join("webview"), event_loop.create_proxy());
     let mut view = if std::env::args().any(|argument| argument == "--tray") { None } else { page(&window, &url, &profile, proxy.clone()) };
 
@@ -498,6 +580,7 @@ pub fn window(url: &str, data_dir: &Path) {
 
     let mut normal = restored.map(|placed| Placement { maximized: false, ..placed });
     let mut first = true;
+    let mut told = None;
     let data_dir = data_dir.to_path_buf();
     let mut spaces = HashMap::new();
     event_loop.run(move |event, target, flow| {
@@ -513,7 +596,11 @@ pub fn window(url: &str, data_dir: &Path) {
                     window.set_maximized(restored.is_some_and(|placed| placed.maximized));
                 }
                 open(&window);
+                told = None;
+                tell(&view, &window, &mut told);
             }
+            Event::UserEvent(Wake::Changed) => tell(&view, &window, &mut told),
+            Event::UserEvent(Wake::Frame(wanted)) => frame(&window, &wanted),
             Event::UserEvent(Wake::Open) if view.is_none() => view = page(&window, &url, &profile, proxy.clone()),
             Event::UserEvent(Wake::Open) => open(&window),
             Event::UserEvent(Wake::Quit) => {
@@ -527,8 +614,11 @@ pub fn window(url: &str, data_dir: &Path) {
                     arrange(space, false);
                 }
             }
-            Event::WindowEvent { window_id, event: WindowEvent::Moved(_) | WindowEvent::Resized(_), .. } if window_id == window.id() => normal = measured(&window).or(normal),
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+            Event::WindowEvent { window_id, event: WindowEvent::Moved(_) | WindowEvent::Resized(_), .. } if window_id == window.id() => {
+                normal = measured(&window).or(normal);
+                tell(&view, &window, &mut told);
+            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Wake::Close) => {
                 remember(normal);
                 if tray.is_some() {
                     window.set_visible(false);

@@ -27,6 +27,7 @@ mod install;
 mod lan;
 #[cfg(windows)]
 mod shell;
+mod tls;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -40,7 +41,7 @@ use std::{
 const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
 const STALE_TURN_SECONDS: f64 = 30.0;
-const OWNER_ONLY: [&str; 13] = ["/v1/workspaces", "/v1/workspaces/rename", "/v1/workspaces/delete", "/v1/accounts", "/v1/accounts/rename", "/v1/accounts/delete", "/v1/skills", "/v1/mcp", "/v1/providers", "/v1/providers/delete", "/v1/machines", "/v1/settings", "/v1/pick-folder"];
+const OWNER_ONLY: [&str; 14] = ["/v1/machines/probe", "/v1/workspaces", "/v1/workspaces/rename", "/v1/workspaces/delete", "/v1/accounts", "/v1/accounts/rename", "/v1/accounts/delete", "/v1/skills", "/v1/mcp", "/v1/providers", "/v1/providers/delete", "/v1/machines", "/v1/settings", "/v1/pick-folder"];
 const HISTORY_BYTES: usize = 4 << 20;
 const LISTING_WAIT: Duration = Duration::from_secs(2);
 const BROWSER_CHECK_TICKS: u64 = 30;
@@ -118,6 +119,8 @@ struct Machine {
     name: String,
     url: String,
     token: String,
+    #[serde(default)]
+    fingerprint: Option<String>,
 }
 
 mod sealed_machines {
@@ -130,15 +133,17 @@ mod sealed_machines {
         name: String,
         url: String,
         key: Vec<u8>,
+        #[serde(default)]
+        fingerprint: Option<String>,
     }
 
     pub fn serialize<S: Serializer>(machines: &[Machine], serializer: S) -> Result<S::Ok, S::Error> {
-        let sealed: Result<Vec<Sealed>, _> = machines.iter().map(|machine| Ok(Sealed { id: machine.id.clone(), name: machine.name.clone(), url: machine.url.clone(), key: protect(machine.token.as_bytes()).map_err(S::Error::custom)? })).collect();
+        let sealed: Result<Vec<Sealed>, _> = machines.iter().map(|machine| Ok(Sealed { id: machine.id.clone(), name: machine.name.clone(), url: machine.url.clone(), fingerprint: machine.fingerprint.clone(), key: protect(machine.token.as_bytes()).map_err(S::Error::custom)? })).collect();
         sealed?.serialize(serializer)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Machine>, D::Error> {
-        Vec::<Sealed>::deserialize(deserializer)?.into_iter().map(|sealed| Ok(Machine { id: sealed.id, name: sealed.name, url: sealed.url, token: String::from_utf8(unprotect(&sealed.key).map_err(D::Error::custom)?).map_err(D::Error::custom)? })).collect()
+        Vec::<Sealed>::deserialize(deserializer)?.into_iter().map(|sealed| Ok(Machine { id: sealed.id, name: sealed.name, url: sealed.url, fingerprint: sealed.fingerprint, token: String::from_utf8(unprotect(&sealed.key).map_err(D::Error::custom)?).map_err(D::Error::custom)? })).collect()
     }
 }
 
@@ -452,7 +457,7 @@ impl App {
 }
 
 async fn authorize(State(app): State<App>, mut request: Request, next: Next) -> Response {
-    let remote = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|remote| remote.0.ip());
+    let remote = request.extensions().get::<axum::extract::ConnectInfo<tls::Peer>>().map(|remote| remote.0 .0.ip().to_canonical());
     if remote.is_some_and(|remote| !lan::private(remote)) {
         return failure(StatusCode::FORBIDDEN, "MoonwakeDock only answers this PC and its own network").into_response();
     }
@@ -738,13 +743,23 @@ async fn set_machines(State(app): State<App>, Extension(caller): Extension<Calle
     if caller.0.is_some() {
         return Err(failure(StatusCode::FORBIDDEN, "only the owner sets other machines"));
     }
-    if let Some(bad) = list.iter().find(|machine| machine.name.trim().is_empty() || !machine.url.strip_prefix("http://").is_some_and(|host| !host.trim_end_matches('/').contains(['/', '[']))) {
-        return Err(failure(StatusCode::BAD_REQUEST, format!("machine {:?} needs a name and an address like http://192.168.1.4:8870", bad.name)));
+    if let Some(bad) = list.iter().find(|machine| machine.name.trim().is_empty() || tls::address(&machine.url).is_err()) {
+        return Err(failure(StatusCode::BAD_REQUEST, format!("machine {:?} needs a name and an address like https://192.168.1.4:8870", bad.name)));
     }
     let mut stored = app.stored.lock().unwrap();
     stored.machines = list;
     app.save(&stored).map_err(broken)?;
     Ok(Json(json!(stored.machines)))
+}
+
+#[derive(Deserialize)]
+struct Probe {
+    url: String,
+}
+
+async fn probe_machine(Json(input): Json<Probe>) -> Reply {
+    let seen = tls::probe(input.url.trim(), LISTING_WAIT).await.map_err(|error| failure(StatusCode::BAD_GATEWAY, format!("that PC cannot be reached: {error}")))?;
+    Ok(Json(json!({ "fingerprint": seen })))
 }
 
 async fn cross_origin(request: Request, next: Next) -> Response {
@@ -770,7 +785,7 @@ async fn settings(State(app): State<App>, Extension(caller): Extension<Caller>, 
         stored.allow_lan = on;
         app.save(&stored).map_err(broken)?;
     }
-    Ok(Json(json!({ "discordPresence": stored.discord_presence, "startWithWindows": install::autostart(), "allowLan": stored.allow_lan, "version": install::VERSION })))
+    Ok(Json(json!({ "discordPresence": stored.discord_presence, "startWithWindows": install::autostart(), "allowLan": stored.allow_lan, "version": install::VERSION, "fingerprint": tls::own_fingerprint() })))
 }
 
 async fn skills(State(app): State<App>) -> Json<Value> {
@@ -1145,6 +1160,7 @@ fn router(app: App) -> Router {
         .route("/v1/skills", get(skills).post(set_skills))
         .route("/v1/settings", post(settings))
         .route("/v1/machines", get(machines).post(set_machines))
+        .route("/v1/machines/probe", post(probe_machine))
         .route("/v1/providers", get(providers).post(set_provider))
         .route("/v1/providers/delete", post(delete_provider))
         .route("/v1/mcp", get(mcp).post(set_mcp))
@@ -1244,6 +1260,7 @@ async fn serve(listener: std::net::TcpListener, token: &str, address: &str, data
     let app = App::open(token, &format!("http://{}", address.replace("0.0.0.0", "127.0.0.1")), data_dir, env::var_os("DOCKD_NO_RESUME").is_none() || env::var_os("DOCKD_DATA").is_none()).expect("the data folder");
     listener.set_nonblocking(true).expect("the listener");
     let listener = tokio::net::TcpListener::from_std(listener).expect("the listener");
+    let listener = tls::Listener::new(listener, tls::identity(data_dir).expect("the certificate")).expect("the listener");
     println!("dockd listening on http://{address}, data in {}", data_dir.display());
     tokio::spawn({
         let app = app.clone();
@@ -1259,7 +1276,7 @@ async fn serve(listener: std::net::TcpListener, token: &str, address: &str, data
         }
     });
     tokio::spawn(delivery::run(app.clone()));
-    axum::serve(listener, router(app).into_make_service_with_connect_info::<std::net::SocketAddr>()).await.expect("server");
+    axum::serve(listener, router(app).into_make_service_with_connect_info::<tls::Peer>()).await.expect("server");
 }
 
 #[cfg(test)]
@@ -1370,11 +1387,13 @@ mod tests {
         let (_, kept) = call(&app, "POST", "/v1/providers", "owner", json!({ "id": listed[0]["id"], "name": "Deeper", "baseUrl": "https://example.invalid/anthropic", "models": ["big"] })).await;
         assert_eq!((kept[0]["name"].as_str(), kept[0]["hasKey"].as_bool(), kept.as_array().unwrap().len()), (Some("Deeper"), Some(true), 1));
         assert_eq!(call(&app, "POST", "/v1/providers/delete", "owner", json!({ "id": listed[0]["id"] })).await.1, json!([]));
-        let (status, saved) = call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "MiniPC", "url": "http://192.168.1.4:8870", "token": "secret" }])).await;
+        let (status, saved) = call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "MiniPC", "url": "https://192.168.1.4:8870", "token": "secret", "fingerprint": "AB12" }])).await;
         assert_eq!((status, saved[0]["name"].as_str(), saved[0]["token"].as_str()), (StatusCode::OK, Some("MiniPC"), Some("secret")), "{saved}");
         assert!(!fs::read_to_string(data.path().join("state.json")).unwrap().contains("secret"));
         let reopened = App::open("owner", "http://127.0.0.1:1", data.path(), false).unwrap();
-        assert_eq!(call(&reopened, "GET", "/v1/machines", "owner", Value::Null).await.1[0]["token"], "secret");
+        let kept = call(&reopened, "GET", "/v1/machines", "owner", Value::Null).await.1;
+        assert_eq!((kept[0]["token"].as_str(), kept[0]["fingerprint"].as_str()), (Some("secret"), Some("AB12")));
+        assert_eq!(call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "MiniPC", "url": "http://192.168.1.4:8870", "token": "secret" }])).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "", "url": "x", "token": "" }])).await.0, StatusCode::BAD_REQUEST);
 
         let (status, workspace) = call(&app, "POST", "/v1/workspaces", "owner", json!({ "name": "Test space", "folder": data.path() })).await;

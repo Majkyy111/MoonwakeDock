@@ -16,6 +16,14 @@ One small engine runs the terminals; the window is only a view of it, so closing
 - **Usage.** 5-hour and weekly limits per login, and context use per session, as the agents report them.
 - **Discord card.** Optional: show MoonwakeDock as your activity. Nothing from the terminals is sent.
 
+Starting a session:
+
+![New session dialog](docs/launch-dialog.png)
+
+Providers in Settings:
+
+![Providers](docs/settings-providers.png)
+
 ## Footprint
 
 Measured on the development PC; your numbers will differ.

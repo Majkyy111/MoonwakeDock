@@ -11,7 +11,6 @@ const TICK: Duration = Duration::from_millis(250);
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 const AFTER_INTERRUPT: Duration = Duration::from_millis(400);
 const REMOTE_WAIT: Duration = Duration::from_secs(8);
-const REMOTE_BYTES: u64 = 4 << 20;
 
 fn clock() -> f64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |time| time.as_secs_f64())
@@ -58,24 +57,10 @@ fn send(app: &App, caller: &Caller, input: Outgoing, kind: Kind) -> Reply {
 }
 
 pub async fn remote(machine: &Machine, method: &str, path: &str, body: Option<&Value>, wait: Duration) -> std::io::Result<(u16, Value)> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let unusable = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {why}", machine.name));
-    let host = machine.url.strip_prefix("http://").ok_or_else(|| unusable("only http addresses are reached"))?.trim_end_matches('/');
-    let address = if host.contains(':') { host.to_owned() } else { format!("{host}:80") };
-    let body = body.map(Value::to_string).unwrap_or_default();
-    let request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", machine.token, body.len());
-    let exchange = async {
-        let mut stream = tokio::net::TcpStream::connect(&address).await?;
-        stream.write_all(request.as_bytes()).await?;
-        let mut answer = Vec::new();
-        stream.take(REMOTE_BYTES).read_to_end(&mut answer).await?;
-        Ok::<_, std::io::Error>(answer)
-    };
-    let answer = tokio::time::timeout(wait, exchange).await.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{} does not answer", machine.name)))??;
-    let answer = String::from_utf8_lossy(&answer);
-    let (head, body) = answer.split_once("\r\n\r\n").ok_or_else(|| unusable("no answer"))?;
-    let status = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).ok_or_else(|| unusable("no status"))?;
-    Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
+    let body = body.map(Value::to_string);
+    let asked = crate::tls::Asked { url: &machine.url, token: &machine.token, fingerprint: machine.fingerprint.as_deref(), method, path, content: body.as_deref().map(|body| ("application/json", body.as_bytes())) };
+    let answer = crate::tls::request(asked, wait).await.map_err(|error| std::io::Error::new(error.kind(), format!("{}: {error}", machine.name)))?;
+    Ok((answer.status, serde_json::from_slice(&answer.body).unwrap_or(Value::Null)))
 }
 
 async fn route(app: &App, caller: &Caller, mut input: Outgoing, kind: Kind) -> Reply {
