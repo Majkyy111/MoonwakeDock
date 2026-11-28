@@ -9,7 +9,7 @@
 <style>
   :root {
     --text: #f5f5f7; --text-2: rgba(245,245,247,.72); --text-3: rgba(245,245,247,.5); --line: rgba(255,255,255,.09);
-    --accent: #9fb7ff; --ok: #8fd3a8; --busy: #f3c677; --needs: #ec8fb1; --ink: #0b0b0e;
+    --accent: #9fb7ff; --ok: #8fd3a8; --busy: #f3c677; --needs: #ec8fb1; --alarm: #ff4d5e; --ink: #0b0b0e;
     --glass: linear-gradient(160deg, rgba(255,255,255,.14), rgba(255,255,255,.04) 36%, rgba(255,255,255,.02) 70%, rgba(255,255,255,.07)), rgba(16,16,20,.62);
     --glass-edge: inset 0 0 0 1px rgba(255,255,255,.09), inset 0 1.5px 0 rgba(255,255,255,.34), inset 0 28px 36px -30px rgba(255,255,255,.16), inset 0 -1px 0 rgba(255,255,255,.05), 0 30px 60px -30px #000, 0 2px 6px rgba(0,0,0,.5);
     --glass-blur: blur(26px) saturate(1.7);
@@ -45,7 +45,7 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: none; transition: background var(--fast), box-shadow var(--fast); }
   .dot.working { background: var(--busy); box-shadow: 0 0 8px rgba(243,198,119,.55); }
   .dot.waiting { background: var(--ok); }
-  .dot.needs { background: var(--needs); box-shadow: 0 0 8px rgba(236,143,177,.6); }
+  .dot.needs { background: var(--alarm); box-shadow: 0 0 0 2px color-mix(in srgb, var(--alarm) 30%, transparent), 0 0 10px var(--alarm); }
   .model { flex: none; font: 600 11.5px var(--mono); color: color-mix(in srgb, var(--accent) 45%, #fff); background: color-mix(in srgb, var(--accent) 17%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 7px; padding: 1px 7px; white-space: nowrap; }
   .x { background: none; box-shadow: none; color: var(--text-3); padding: 0; width: 20px; height: 20px; border-radius: 50%; font-size: 14px; line-height: 20px; text-align: center; flex: none; }
   .x:hover { background: var(--fill-2); color: var(--needs); }
@@ -66,8 +66,8 @@
   .row:hover .x { opacity: 1; }
   .none { padding: 5px 10px; color: var(--text-3); font-size: 12px; }
   #lower { display: grid; gap: 8px; padding: 8px 10px 0; }
-  #needs { text-align: left; border-radius: var(--control); padding: 8px 11px; font-weight: 650; color: var(--needs); background: color-mix(in srgb, var(--needs) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--needs) 40%, transparent); }
-  #needs:hover { background: color-mix(in srgb, var(--needs) 24%, transparent); }
+  #needs { text-align: left; border-radius: var(--control); padding: 8px 11px; font-weight: 650; color: #fff; background: var(--alarm); box-shadow: inset 0 1px 0 rgba(255,255,255,.3); }
+  #needs:hover { background: color-mix(in srgb, var(--alarm) 86%, #fff); }
   #usage { display: grid; gap: 6px; color: var(--text-3); font-size: 11.5px; }
   .acct { display: grid; gap: 5px; padding: 8px 11px; border-radius: var(--control); background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px var(--line); }
   .acct b { color: var(--text-2); font-size: 12px; font-weight: 600; }
@@ -89,18 +89,20 @@
   main { grid-area: main; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--gap); }
   #tabs { display: flex; align-items: center; gap: 6px; padding: 5px; min-height: 40px; border-radius: 14px; }
   #tabList { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-  .tab { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 5px 0 11px; border-radius: var(--control); background: none; box-shadow: none; color: var(--text-2); white-space: nowrap; }
+  .tab { display: flex; flex: none; align-items: center; gap: 8px; height: 30px; max-width: 320px; padding: 0 5px 0 11px; border-radius: var(--control); background: none; box-shadow: none; color: var(--text-2); white-space: nowrap; }
   .tab:hover { background: var(--fill); }
   .tab.shown { background: var(--fill-2); color: var(--text); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
   .tab.focus { box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
-  .tab .model { font-size: 10.5px; }
+  .tab .model { font-size: 10.5px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tab .label { flex: 0 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
+  .tab .x, .tab .dot { flex: none; }
   #split { height: 30px; color: var(--text-2); }
   #split.on { color: #111114; background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); font-weight: 650; }
   #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: var(--gap); }
   #panes.two { grid-template-columns: 1fr 1fr; }
   .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--panel); background: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 30px 60px -30px #000; transition: box-shadow var(--fast); }
   #panes.two .pane .bar, #panes.two .pane .host { transition: opacity var(--fast); }
-  #panes.two .pane:not(.focus) .bar { opacity: .62; }
+  #panes.two .pane:not(.focus) .bar > :not(.needs) { opacity: .62; transition: opacity var(--fast); }
   #panes.two .pane:not(.focus) .host { opacity: .7; }
   #panes.two .pane.focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent), 0 30px 60px -28px #000; }
   .bar { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; min-height: 36px; white-space: nowrap; background: linear-gradient(rgba(255,255,255,.085), rgba(255,255,255,.035)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 -1px 0 var(--line); }
@@ -111,7 +113,10 @@
   .bar .state { flex: none; font-weight: 600; font-size: 12px; padding: 2px 9px; border-radius: 8px; transition: background var(--fast), color var(--fast); }
   .bar .state.working { background: rgba(243,198,119,.16); color: var(--busy); }
   .bar .state.waiting { background: rgba(143,211,168,.16); color: var(--ok); }
-  .bar .state.needs { background: rgba(236,143,177,.2); color: var(--needs); }
+  .bar .state.needs { background: var(--alarm); color: #fff; box-shadow: 0 0 12px color-mix(in srgb, var(--alarm) 55%, transparent); }
+  .pane.asks, #panes.two .pane.asks { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--alarm) 75%, transparent), 0 0 0 4px color-mix(in srgb, var(--alarm) 14%, transparent), 0 30px 60px -28px #000; }
+  .bar b { cursor: text; }
+  .bar .rename { flex: none; width: 190px; height: 24px; padding: 2px 7px; font-weight: 650; user-select: text; }
   .bar .hint { flex: none; color: var(--accent); font-size: 12px; }
   .hot { color: var(--busy) !important; }
   .full { color: var(--needs) !important; }
@@ -261,7 +266,7 @@ let sessions = [], spaces = [], tools = [], sent = [];
 let tabs = saved.tabs || [], panes = saved.panes || [null, null], split = !!saved.split, focus = 0;
 let inbox = JSON.parse(localStorage.getItem("dockInbox") || "[]"), inboxSeen = Number(localStorage.getItem("dockInboxSeen") || 0);
 const open = new Map(), lastState = new Map();
-let drawn = "";
+let drawn = "", renaming = null;
 const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
 const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920;
 let look = JSON.parse(localStorage.getItem("dockLook") || "{}");
@@ -410,9 +415,29 @@ function refit() {
   }
 }
 
+function rename(session, label) {
+  const input = Object.assign(node("input", "rename"), { value: session.name, maxLength: 60 });
+  renaming = session.sessionId;
+  const finish = guard(async (save) => {
+    if (renaming !== session.sessionId) return;
+    renaming = null;
+    const name = input.value.trim();
+    if (save && name && name !== session.name) await api("/v1/sessions/rename", { sessionId: session.sessionId, name });
+    drawn = "";
+    bars();
+    await refresh();
+  });
+  input.onkeydown = (event) => { event.stopPropagation(); if (event.key === "Enter") finish(true); if (event.key === "Escape") finish(false); };
+  input.onblur = () => finish(true);
+  label.replaceWith(input);
+  input.select();
+}
+
 function bars(animate) {
   document.querySelectorAll(".pane").forEach((pane, index) => {
     pane.classList.toggle("focus", index === focus);
+    pane.classList.toggle("asks", !!byId(panes[index])?.needsUser);
+    if (renaming && renaming === panes[index]) return;
     const bar = pane.querySelector(".bar"), session = byId(panes[index]);
     bar.replaceChildren();
     if (!session) return;
@@ -421,7 +446,9 @@ function bars(animate) {
     const end = node("button", "x", "×");
     end.title = "End this session";
     end.onclick = guard(() => endSession(session));
-    bar.append(node("span", "dot " + state), node("b", "", session.name), node("span", "model", modelOf(session)), node("span", "fact", session.accountName || "default login"),
+    const label = Object.assign(node("b", "", session.name), { title: "Double-click to rename" });
+    label.ondblclick = () => rename(session, label);
+    bar.append(node("span", "dot " + state), label, node("span", "model", modelOf(session)), node("span", "fact", session.accountName || "default login"),
       Object.assign(node("span", "folder", session.workingFolder), { title: session.workingFolder }),
       node("span", "fact" + context_class, context == null ? "context n/a" : `context ${Math.round(context)}%`), node("span", "state " + state + (animate && changed(session) ? " flip" : ""), STATE_TEXT[state]));
     if (open.get(session.sessionId)?.selected) bar.append(node("span", "hint", "prompt selected: Backspace clears it"));
@@ -462,7 +489,7 @@ function chrome() {
     tab.title = `Alt+${index + 1}`;
     close.title = "Close the tab (the session keeps running)";
     close.onclick = (event) => { event.stopPropagation(); closeTab(id); };
-    tab.append(node("span", "dot " + stateOf(session) + (changed(session) ? " flip" : "")), node("span", "", session.name), node("span", "model", shortModel(session)), close);
+    tab.append(node("span", "dot " + stateOf(session) + (changed(session) ? " flip" : "")), node("span", "label", session.name), node("span", "model", shortModel(session)), close);
     tab.onclick = () => show(id);
     list.append(tab);
   });
