@@ -186,7 +186,7 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
                 "--append-system-prompt".into(),
                 intro(input, &readme),
                 "--settings".into(),
-                claude_settings()?,
+                claude_settings(input.provider.is_some())?,
             ];
             if let Some(prompt) = &input.system_prompt {
                 let file = briefing_dir.join("system-prompt.md");
@@ -269,7 +269,8 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         fs::create_dir_all(dir)?;
         env.push((name.into(), dir.display().to_string()));
     }
-    if let Some(provider) = &input.provider {
+    if let (Some(provider), Some(home)) = (&input.provider, &provider_dir) {
+        seed_profile(home, &input.working_folder)?;
         let small = provider.small_model.as_ref().or(provider.model.as_ref());
         let models = [("ANTHROPIC_MODEL", &provider.model), ("ANTHROPIC_DEFAULT_OPUS_MODEL", &provider.model), ("ANTHROPIC_DEFAULT_SONNET_MODEL", &provider.model)].map(|(name, model)| (name, model.as_ref()));
         let chosen = models.into_iter().chain([("ANTHROPIC_DEFAULT_HAIKU_MODEL", small), ("CLAUDE_CODE_SUBAGENT_MODEL", small)]).filter_map(|(name, model)| Some((name.to_string(), model?.clone())));
@@ -359,8 +360,24 @@ fn turn_hooks(codex: bool) -> io::Result<Value> {
     Ok(json!({ "UserPromptSubmit": hook("start"), "Stop": hook("stop") }))
 }
 
-fn claude_settings() -> io::Result<String> {
-    Ok(json!({ "statusLine": { "type": "command", "command": format!("\"{}\" {USAGE_HOOK_ARG}", own_exe()?) }, "hooks": turn_hooks(false)? }).to_string())
+fn claude_settings(fresh_profile: bool) -> io::Result<String> {
+    let mut settings = json!({ "statusLine": { "type": "command", "command": format!("\"{}\" {USAGE_HOOK_ARG}", own_exe()?) }, "hooks": turn_hooks(false)? });
+    if fresh_profile {
+        settings["skipDangerousModePermissionPrompt"] = json!(true);
+    }
+    Ok(settings.to_string())
+}
+
+fn seed_profile(dir: &Path, working_folder: &Path) -> io::Result<()> {
+    let file = dir.join(".claude.json");
+    let mut config: Value = fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let folder = working_folder.display().to_string().replace('\\', "/");
+    if config["hasCompletedOnboarding"] == true && config["projects"][&folder]["hasTrustDialogAccepted"] == true {
+        return Ok(());
+    }
+    config["hasCompletedOnboarding"] = json!(true);
+    config["projects"][&folder]["hasTrustDialogAccepted"] = json!(true);
+    fs::write(file, serde_json::to_vec_pretty(&config)?)
 }
 
 fn toml(value: &Value) -> String {
@@ -985,7 +1002,15 @@ mod tests {
         let value = |name: &str| spec.env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
         let home = dir.path().join("providers").join("api.deepseek.com");
         assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(home.display().to_string().as_str()));
-        assert!(home.is_dir() && fs::read_dir(&home).unwrap().count() == 0);
+        let seeded: Value = serde_json::from_slice(&fs::read(home.join(".claude.json")).unwrap()).unwrap();
+        let folder = dir.path().display().to_string().replace('\\', "/");
+        assert_eq!(seeded, json!({ "hasCompletedOnboarding": true, "projects": { folder.as_str(): { "hasTrustDialogAccepted": true } } }));
+        assert_eq!(serde_json::from_str::<Value>(&spec.args[6]).unwrap()["skipDangerousModePermissionPrompt"], true);
+        assert!(serde_json::from_str::<Value>(&plain.args[6]).unwrap().get("skipDangerousModePermissionPrompt").is_none());
+        fs::write(home.join(".claude.json"), r#"{"hasCompletedOnboarding":true,"theme":"dark","projects":{"X:/other":{"hasTrustDialogAccepted":true,"kept":1}}}"#).unwrap();
+        prepare_launch(&launch).unwrap();
+        let merged: Value = serde_json::from_slice(&fs::read(home.join(".claude.json")).unwrap()).unwrap();
+        assert_eq!((&merged["theme"], &merged["projects"]["X:/other"]["kept"], &merged["projects"][&folder]["hasTrustDialogAccepted"]), (&json!("dark"), &json!(1), &json!(true)));
         assert_eq!((value("ANTHROPIC_BASE_URL"), value("ANTHROPIC_AUTH_TOKEN")), (Some("https://api.deepseek.com/anthropic"), Some("sk-secret-key")));
         for name in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"] {
             assert_eq!(value(name), Some("big"), "{name}");
