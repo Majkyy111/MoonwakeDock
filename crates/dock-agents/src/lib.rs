@@ -13,6 +13,7 @@ use std::{
 };
 
 pub mod presence;
+pub mod tokens;
 
 const STATUS_OUTPUT_CAP: u64 = 64000;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);

@@ -13,20 +13,22 @@ const FRAME: u32 = 1;
 const REPLY_LIMIT: usize = 1 << 20;
 
 type Shown = (String, String);
+type Image = Option<(String, String)>;
 
 pub struct Presence {
     updates: Sender<Shown>,
 }
 
 impl Presence {
-    pub fn start(client_id: &str) -> Self {
-        Self::start_with(client_id, RESEND, connect)
+    pub fn start(client_id: &str, image: Option<(&str, &str)>) -> Self {
+        Self::start_with(client_id, image, RESEND, connect)
     }
 
-    fn start_with<S: Read + Write>(client_id: &str, resend: Duration, connect: impl FnMut() -> io::Result<S> + Send + 'static) -> Self {
+    fn start_with<S: Read + Write>(client_id: &str, image: Option<(&str, &str)>, resend: Duration, connect: impl FnMut() -> io::Result<S> + Send + 'static) -> Self {
         let (updates, queue) = mpsc::channel();
         let client_id = client_id.to_owned();
-        thread::spawn(move || run(&client_id, resend, connect, &queue));
+        let image: Image = image.map(|(key, text)| (key.to_owned(), text.to_owned()));
+        thread::spawn(move || run(&client_id, &image, resend, connect, &queue));
         Self { updates }
     }
 
@@ -48,7 +50,7 @@ fn connect() -> io::Result<std::os::unix::net::UnixStream> {
     (0..10).find_map(|index| open(index).ok()).ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
-fn run<S: Read + Write>(client_id: &str, resend: Duration, mut connect: impl FnMut() -> io::Result<S>, queue: &Receiver<Shown>) {
+fn run<S: Read + Write>(client_id: &str, image: &Image, resend: Duration, mut connect: impl FnMut() -> io::Result<S>, queue: &Receiver<Shown>) {
     let started = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
     let (mut wanted, mut shown, mut pipe, mut nonce) = (None::<Shown>, None::<Shown>, None::<S>, 0u64);
     loop {
@@ -64,7 +66,7 @@ fn run<S: Read + Write>(client_id: &str, resend: Duration, mut connect: impl FnM
         }
         let Some((details, state)) = &wanted else { continue };
         nonce += 1;
-        let sent = show(&mut pipe, &mut connect, client_id, &activity(details, state, started), nonce);
+        let sent = show(&mut pipe, &mut connect, client_id, &activity(details, state, image, started), nonce);
         shown = sent.is_ok().then(|| wanted.clone()).flatten();
         if sent.is_err() {
             pipe = None;
@@ -72,8 +74,11 @@ fn run<S: Read + Write>(client_id: &str, resend: Duration, mut connect: impl FnM
     }
 }
 
-fn activity(details: &str, state: &str, started: u64) -> Value {
+fn activity(details: &str, state: &str, image: &Image, started: u64) -> Value {
     let mut activity = json!({ "timestamps": { "start": started } });
+    if let Some((key, text)) = image {
+        activity["assets"] = json!({ "large_image": key, "large_text": text });
+    }
     for (key, text) in [("details", details), ("state", state)] {
         if !text.is_empty() {
             activity[key] = json!(text);
@@ -155,7 +160,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let (seen, frames) = mpsc::channel();
         fake_discord(listener, 3, seen);
-        let presence = Presence::start_with("12345", Duration::from_millis(40), move || TcpStream::connect(address));
+        let presence = Presence::start_with("12345", Some(("dock", "MoonwakeDock")), Duration::from_millis(40), move || TcpStream::connect(address));
         presence.set("old", "old");
         presence.set("3 agents working", "1 waiting");
         let next = || frames.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -166,6 +171,8 @@ mod tests {
         assert_eq!((connection, op, &command["cmd"], &command["args"]["pid"]), (0, FRAME, &json!("SET_ACTIVITY"), &json!(process::id())));
         assert!(["old", "3 agents working"].contains(&activity["details"].as_str().unwrap()));
         assert!(activity["timestamps"]["start"].as_u64().unwrap() > 1_700_000_000);
+        assert_eq!(activity["assets"], json!({ "large_image": "dock", "large_text": "MoonwakeDock" }));
+        assert!(super::activity("a", "b", &None, 1).get("assets").is_none());
         let (_, _, again) = next();
         assert_eq!((&again["args"]["activity"]["details"], &again["args"]["activity"]["state"]), (&json!("3 agents working"), &json!("1 waiting")));
         assert_ne!(again["nonce"], command["nonce"]);
@@ -193,7 +200,7 @@ mod tests {
     #[test]
     fn set_never_blocks_when_discord_is_closed() {
         let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let presence = Presence::start_with("12345", Duration::from_millis(20), move || TcpStream::connect(closed));
+        let presence = Presence::start_with("12345", None, Duration::from_millis(20), move || TcpStream::connect(closed));
         let started = Instant::now();
         for count in 0..200 {
             presence.set(&format!("{count} agents working"), "0 waiting");
@@ -201,7 +208,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(200));
         thread::sleep(Duration::from_millis(100));
         presence.set("still fine", "");
-        let real = Presence::start("12345");
+        let real = Presence::start("12345", None);
         let started = Instant::now();
         drop(real);
         assert!(started.elapsed() < Duration::from_millis(200));

@@ -17,10 +17,12 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use dock_agents::{detect_tools, prepare_launch, read_turn, read_usage, harbor_import, turn_hook, usage_hook, LaunchInput, Tool, Usage, TURN_HOOK_ARG, USAGE_HOOK_ARG};
+use dock_agents::{detect_tools, prepare_launch, read_turn, read_usage, harbor_import, presence::Presence, tokens::{short, TokenCount, Totals}, turn_hook, usage_hook, LaunchInput, Tool, Usage, TURN_HOOK_ARG, USAGE_HOOK_ARG};
 use dock_term::{keys_to_bytes, needs_user, read_history_tail, Terminal};
 
 mod delivery;
+#[cfg(windows)]
+mod shell;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -35,6 +37,7 @@ const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
 const STALE_TURN_SECONDS: f64 = 30.0;
 const MCP_IDLE: Duration = Duration::from_secs(90);
+const DISCORD_APP: &str = "1576253755849048225";
 const BEFORE_ENTER: Duration = Duration::from_millis(350);
 const DEFAULT_WAIT_SECONDS: u64 = 120;
 const SYSTEM_PROMPT_LIMIT: usize = 24_000;
@@ -79,6 +82,16 @@ struct Workspace {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Machine {
+    #[serde(default = "new_id")]
+    id: String,
+    name: String,
+    url: String,
+    token: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SessionRecord {
     id: String,
     name: String,
@@ -118,6 +131,10 @@ struct Stored {
     skill_dirs: Vec<PathBuf>,
     #[serde(default)]
     mcp_servers: serde_json::Map<String, Value>,
+    #[serde(default)]
+    discord_presence: bool,
+    #[serde(default)]
+    machines: Vec<Machine>,
 }
 
 #[derive(Clone)]
@@ -133,6 +150,7 @@ struct App {
     terminals: Arc<Mutex<BTreeMap<String, Arc<Terminal>>>>,
     queue: Arc<Mutex<dock_queue::Queue>>,
     hub: Arc<dock_mcp::Hub>,
+    presence: Arc<Mutex<Option<(Presence, TokenCount)>>>,
 }
 
 type Failure = (StatusCode, Json<Value>);
@@ -171,6 +189,7 @@ impl App {
             stored: Arc::new(Mutex::new(stored)),
             terminals: Arc::default(),
             hub: Arc::new(dock_mcp::Hub::new(data_dir.join("mcp-cache"), MCP_IDLE)),
+            presence: Arc::default(),
             queue: Arc::new(Mutex::new(fs::read(data_dir.join("queue.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())),
         };
         app.hub.set_servers(app.stored.lock().unwrap().mcp_servers.clone());
@@ -316,7 +335,23 @@ impl App {
         if changed {
             let _ = self.save(&stored);
         }
+        let card = stored.discord_presence.then(|| {
+            let live: Vec<Value> = stored.sessions.iter().map(|session| self.describe(session, &stored)).filter(|session| session["live"] == true).collect();
+            let count = |status: &str| live.iter().filter(|session| session["status"] == status).count();
+            let working = count("working");
+            (format!("{working} agent{} working", if working == 1 { "" } else { "s" }), count("waiting"), stored.sessions.iter().filter_map(|session| session.transcript.clone()).collect::<Vec<_>>())
+        });
         drop(stored);
+        let mut presence = self.presence.lock().unwrap();
+        match card {
+            Some((details, waiting, transcripts)) => {
+                let (card, tokens) = presence.get_or_insert_with(|| (Presence::start(DISCORD_APP, Some(("dock", APP_NAME))), TokenCount::open(self.data_dir.join("tokens.json"))));
+                let Totals { today, total } = tokens.scan(&transcripts);
+                card.set(&details, &format!("{waiting} waiting · {} tokens · {} total", short(today), short(total)));
+            }
+            None => *presence = None,
+        }
+        drop(presence);
         for (id, _) in terminals.iter().filter(|(_, ended)| *ended) {
             self.hub.end_session(id);
         }
@@ -437,6 +472,44 @@ async fn import_harbor(State(app): State<App>, Extension(caller): Extension<Call
         app.hub.set_servers(stored.mcp_servers.clone());
     }
     Ok(Json(report))
+}
+
+async fn machines(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
+    if caller.0.is_some() {
+        return Err(failure(StatusCode::FORBIDDEN, "only the owner sees other machines"));
+    }
+    Ok(Json(json!(app.stored.lock().unwrap().machines)))
+}
+
+async fn set_machines(State(app): State<App>, Extension(caller): Extension<Caller>, Json(list): Json<Vec<Machine>>) -> Reply {
+    if caller.0.is_some() {
+        return Err(failure(StatusCode::FORBIDDEN, "only the owner sets other machines"));
+    }
+    if let Some(bad) = list.iter().find(|machine| machine.name.trim().is_empty() || !machine.url.starts_with("http")) {
+        return Err(failure(StatusCode::BAD_REQUEST, format!("machine {:?} needs a name and an http address", bad.name)));
+    }
+    let mut stored = app.stored.lock().unwrap();
+    stored.machines = list;
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(json!(stored.machines)))
+}
+
+async fn cross_origin(request: Request, next: Next) -> Response {
+    let mut response = if request.method() == axum::http::Method::OPTIONS { StatusCode::NO_CONTENT.into_response() } else { next.run(request).await };
+    let headers = response.headers_mut();
+    headers.insert("access-control-allow-origin", "*".parse().unwrap());
+    headers.insert("access-control-allow-headers", "authorization, content-type".parse().unwrap());
+    headers.insert("access-control-allow-methods", "GET, POST".parse().unwrap());
+    response
+}
+
+async fn settings(State(app): State<App>, Extension(caller): Extension<Caller>, Json(input): Json<Value>) -> Reply {
+    let mut stored = app.stored.lock().unwrap();
+    if let Some(on) = input["discordPresence"].as_bool().filter(|_| caller.0.is_none()) {
+        stored.discord_presence = on;
+        app.save(&stored).map_err(broken)?;
+    }
+    Ok(Json(json!({ "discordPresence": stored.discord_presence })))
 }
 
 async fn skills(State(app): State<App>) -> Json<Value> {
@@ -593,6 +666,37 @@ async fn delete_session(State(app): State<App>, Json(input): Json<SessionRef>) -
     Ok(Json(json!({ "deleted": input.session_id })))
 }
 
+async fn resume_session(State(app): State<App>, Json(input): Json<SessionRef>) -> Reply {
+    let record = app.record(&input.session_id)?;
+    if record.ended_at.is_none() {
+        return Err(failure(StatusCode::CONFLICT, "that session is still running"));
+    }
+    app.launch(&record, true)?;
+    let mut stored = app.stored.lock().unwrap();
+    if let Some(session) = stored.sessions.iter_mut().find(|session| session.id == record.id) {
+        session.ended_at = None;
+    }
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(app.describe(&record, &stored)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountRef {
+    account_id: String,
+}
+
+async fn delete_account(State(app): State<App>, Json(input): Json<AccountRef>) -> Reply {
+    let mut stored = app.stored.lock().unwrap();
+    let before = stored.accounts.len();
+    stored.accounts.retain(|account| account.id != input.account_id);
+    if stored.accounts.len() == before {
+        return Err(failure(StatusCode::NOT_FOUND, "no such account"));
+    }
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(json!({ "deleted": input.account_id })))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Rename {
@@ -725,6 +829,9 @@ fn router(app: App) -> Router {
         .route("/v1/workspaces", get(workspaces).post(create_workspace))
         .route("/v1/sessions", post(create_session))
         .route("/v1/sessions/rename", post(rename_session))
+        .route("/v1/sessions/resume", post(resume_session))
+        .route("/v1/accounts/delete", post(delete_account))
+        .route("/v1/notify", post(delivery::notify))
         .route("/v1/sessions/delete", post(delete_session))
         .route("/v1/terminals", get(terminals))
         .route("/v1/terminal", get(terminal))
@@ -733,6 +840,8 @@ fn router(app: App) -> Router {
         .route("/v1/terminal/ws", get(terminal_ws))
         .route("/v1/accounts", get(accounts).post(create_account))
         .route("/v1/skills", get(skills).post(set_skills))
+        .route("/v1/settings", post(settings))
+        .route("/v1/machines", get(machines).post(set_machines))
         .route("/v1/import/harbor", post(import_harbor))
         .route("/v1/mcp", get(mcp).post(set_mcp))
         .route("/mcp/{name}", post(mcp_call).get(mcp_stream))
@@ -748,6 +857,7 @@ fn router(app: App) -> Router {
         .route("/assets/addon-fit.js", get(|| async { ([(CONTENT_TYPE, "text/javascript")], include_str!("vendor/addon-fit.min.js")) }))
         .route("/assets/addon-webgl.js", get(|| async { ([(CONTENT_TYPE, "text/javascript")], include_str!("vendor/addon-webgl.min.js")) }))
         .route("/assets/xterm.css", get(|| async { ([(CONTENT_TYPE, "text/css")], include_str!("vendor/xterm.min.css")) }))
+        .layer(middleware::from_fn(cross_origin))
         .with_state(app)
 }
 
@@ -798,7 +908,7 @@ fn main() {
         Err(_) => {}
     }
     #[cfg(windows)]
-    window(&format!("http://{address}/?token={token}"), &data_dir.join("webview"));
+    shell::window(&format!("http://{address}/?token={token}"), &data_dir);
 }
 
 #[cfg(windows)]
@@ -819,29 +929,9 @@ fn owner_token(data_dir: &Path) -> io::Result<String> {
     Ok(token)
 }
 
-#[cfg(windows)]
-fn window(url: &str, profile: &Path) {
-    use tao::{
-        dpi::LogicalSize,
-        event::{Event, WindowEvent},
-        event_loop::{ControlFlow, EventLoop},
-        window::WindowBuilder,
-    };
-    let event_loop = EventLoop::new();
-    let window = WindowBuilder::new().with_title(APP_NAME).with_inner_size(LogicalSize::new(1400.0, 900.0)).build(&event_loop).expect("the window");
-    let mut context = wry::WebContext::new(Some(profile.to_path_buf()));
-    let _webview = wry::WebViewBuilder::new_with_web_context(&mut context).with_background_color((0, 0, 0, 255)).with_clipboard(true).with_url(url).build(&window).expect("WebView2");
-    event_loop.run(move |event, _, flow| {
-        *flow = ControlFlow::Wait;
-        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
-            *flow = ControlFlow::Exit;
-        }
-    });
-}
-
 #[tokio::main]
 async fn serve(listener: std::net::TcpListener, token: &str, address: &str, data_dir: &Path) {
-    let app = App::open(token, &format!("http://{address}"), data_dir, env::var_os("DOCKD_NO_RESUME").is_none()).expect("the data folder");
+    let app = App::open(token, &format!("http://{}", address.replace("0.0.0.0", "127.0.0.1")), data_dir, env::var_os("DOCKD_NO_RESUME").is_none()).expect("the data folder");
     listener.set_nonblocking(true).expect("the listener");
     let listener = tokio::net::TcpListener::from_std(listener).expect("the listener");
     println!("dockd listening on http://{address}, data in {}", data_dir.display());
@@ -954,6 +1044,12 @@ mod tests {
         assert_eq!(call(&app, "GET", "/", "", Value::Null).await.0, StatusCode::OK);
         assert_eq!(call(&app, "POST", "/v1/sessions", "owner", json!({ "agentId": "shell" })).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(call(&app, "POST", "/v1/sessions/rename", "owner", json!({ "sessionId": "nope", "name": "X" })).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "POST", "/v1/sessions/resume", "owner", json!({ "sessionId": "nope" })).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "POST", "/v1/accounts/delete", "owner", json!({ "accountId": "nope" })).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "OPTIONS", "/v1/state", "", Value::Null).await.0, StatusCode::NO_CONTENT);
+        let (status, saved) = call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "MiniPC", "url": "http://192.168.1.4:8870", "token": "secret" }])).await;
+        assert_eq!((status, saved[0]["name"].as_str()), (StatusCode::OK, Some("MiniPC")), "{saved}");
+        assert_eq!(call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "", "url": "x", "token": "" }])).await.0, StatusCode::BAD_REQUEST);
 
         let (status, workspace) = call(&app, "POST", "/v1/workspaces", "owner", json!({ "name": "Test space", "folder": data.path() })).await;
         assert_eq!(status, StatusCode::OK);

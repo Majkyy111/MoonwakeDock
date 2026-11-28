@@ -57,6 +57,11 @@ pub async fn message(State(app): State<App>, Extension(caller): Extension<Caller
     send(&app, &caller, input, Kind::Message)
 }
 
+pub async fn notify(State(app): State<App>, Extension(caller): Extension<Caller>, Json(mut input): Json<Outgoing>) -> Reply {
+    input.to_session_id = Some(OWNER.into());
+    send(&app, &caller, input, Kind::Message)
+}
+
 pub async fn inbox(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
     let me = caller.0.as_deref().unwrap_or(OWNER);
     let mut queue = app.queue.lock().unwrap();
