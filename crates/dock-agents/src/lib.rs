@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod presence;
+
 const STATUS_OUTPUT_CAP: u64 = 64000;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const CODEX_TAIL: i64 = 1 << 20;
