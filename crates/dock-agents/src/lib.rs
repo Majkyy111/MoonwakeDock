@@ -129,12 +129,52 @@ pub fn detect_tools() -> Vec<Tool> {
         if tools.iter().any(|tool| tool.id == *id) {
             continue;
         }
-        if let Ok(program) = which::which(program) {
+        if let Some(program) = native_first(which::which_all(program).map(Iterator::collect).unwrap_or_default()) {
             let version = read_version(&program, version_args);
             tools.push(Tool { id: id.to_string(), name: name.to_string(), program, version });
         }
     }
     tools
+}
+
+fn batch(program: &Path) -> bool {
+    program.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat"))
+}
+
+fn native_first(found: Vec<PathBuf>) -> Option<PathBuf> {
+    found.iter().find(|program| !batch(program)).or(found.first()).cloned()
+}
+
+fn package_entry(script: &Path, name: &str) -> Option<PathBuf> {
+    let package = script.ancestors().skip(1).find(|folder| folder.join("package.json").is_file())?;
+    let manifest: Value = serde_json::from_slice(&fs::read(package.join("package.json")).ok()?).ok()?;
+    let bin = match &manifest["bin"] {
+        Value::String(only) => only.as_str(),
+        Value::Object(named) => named.get(name).or_else(|| named.values().next().filter(|_| named.len() == 1))?.as_str()?,
+        _ => return None,
+    };
+    Some(package.join(bin))
+}
+
+pub fn direct(program: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+    if !batch(program) {
+        return Ok((program.to_path_buf(), Vec::new()));
+    }
+    let refused = || io::Error::new(ErrorKind::Unsupported, format!("{} is a batch file, not an npm shim: install a native build of it", program.display()));
+    let folder = program.parent().ok_or_else(refused)?;
+    let shim = fs::read_to_string(program)?;
+    let script = shim.split('"').filter_map(|part| part.strip_prefix("%dp0%\\").or_else(|| part.strip_prefix("%~dp0\\"))).find(|part| !part.eq_ignore_ascii_case("node.exe")).map(|part| folder.join(part)).ok_or_else(refused)?;
+    let name = program.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+    let entry = package_entry(&script, name).unwrap_or(script);
+    if !entry.is_file() {
+        return Err(io::Error::new(ErrorKind::NotFound, format!("{} points at {}, which is missing", program.display(), entry.display())));
+    }
+    if entry.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe")) {
+        return Ok((entry, Vec::new()));
+    }
+    let bundled = folder.join("node.exe");
+    let node = if bundled.is_file() { bundled } else { which::which("node").map_err(|_| io::Error::new(ErrorKind::NotFound, "Node.js is not on PATH"))? };
+    Ok((node, vec![entry.display().to_string()]))
 }
 
 #[cfg(windows)]
@@ -151,7 +191,8 @@ fn read_version(program: &Path, args: &[&str]) -> Option<String> {
     if args.is_empty() {
         return None;
     }
-    let output = quiet(Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null())).output().ok()?;
+    let (program, leading) = direct(program).ok()?;
+    let output = quiet(Command::new(program).args(leading).args(args).stdin(Stdio::null()).stderr(Stdio::null())).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -291,9 +332,11 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         .map(|name| name.to_string())
         .chain(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).filter(|name| (name.starts_with("HARBOR_") || PROFILE_ENV.contains(&name.as_str()) || input.provider.is_some() && name.starts_with("ANTHROPIC_")) && !env.iter().any(|(key, _)| key == name)))
         .collect();
+    let (program, mut leading) = direct(&input.program)?;
+    leading.extend(args);
     Ok(SpawnSpec {
-        program: input.program.clone(),
-        args,
+        program,
+        args: leading,
         env,
         env_remove,
         cwd: input.working_folder.clone(),
@@ -971,6 +1014,65 @@ mod tests {
         escaping.session_id = "../x".into();
         assert_eq!(prepare_launch(&escaping).err().unwrap().kind(), ErrorKind::InvalidInput);
         assert!(!dir.path().join("briefings").exists());
+    }
+
+    #[test]
+    fn an_npm_shim_is_launched_through_node_with_every_argument_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("npm").join("node_modules").join("@anthropic-ai").join("claude-code");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("package.json"), r#"{ "name": "@anthropic-ai/claude-code", "bin": { "claude": "cli.js" } }"#).unwrap();
+        fs::write(package.join("cli.js"), "require('fs').writeFileSync(process.env.ARGV_OUT, JSON.stringify(process.argv.slice(2)));").unwrap();
+        let shim = dir.path().join("npm").join("claude.cmd");
+        let body = [
+            r#"@ECHO off"#,
+            r#"GOTO start"#,
+            r#":find_dp0"#,
+            r#"SET dp0=%~dp0"#,
+            r#"EXIT /b"#,
+            r#":start"#,
+            r#"SETLOCAL"#,
+            r#"CALL :find_dp0"#,
+            r#""#,
+            r#"IF EXIST "%dp0%\node.exe" ("#,
+            r#"  SET "_prog=%dp0%\node.exe""#,
+            r#") ELSE ("#,
+            r#"  SET "_prog=node""#,
+            r#"  SET PATHEXT=%PATHEXT:;.JS;=;%"#,
+            r#")"#,
+            r#""#,
+            r#"endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" %*"#,
+            r#""#,
+        ]
+        .join("\r\n");
+        fs::write(&shim, body).unwrap();
+
+        let mut spec = prepare_launch(&input("claude", dir.path(), shim.clone())).unwrap();
+        assert!(!batch(&spec.program) && spec.program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("node")), "{}", spec.program.display());
+        assert_eq!(Path::new(&spec.args[0]), package.join("cli.js"));
+        let tricky = "{\"say\":\"100% \\\"quoted\\\" ^caret & amp\",\"line\":\"one\ntwo\"}";
+        spec.args.extend(["--settings".to_owned(), tricky.to_owned()]);
+        let out = dir.path().join("argv.json");
+        spec.env.push(("ARGV_OUT".into(), out.display().to_string()));
+        let sent = spec.args[1..].to_vec();
+        let terminal = Terminal::spawn(spec).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !out.is_file() {
+            assert!(Instant::now() < deadline, "screen: {}", terminal.screen_text());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let arrived: Vec<String> = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+        terminal.kill();
+        assert_eq!(arrived, sent);
+        assert_eq!(arrived.last().map(String::as_str), Some(tricky));
+
+        let plain = dir.path().join("tool.bat");
+        fs::write(&plain, "@echo %*\r\n").unwrap();
+        assert_eq!(direct(&plain).unwrap_err().kind(), ErrorKind::Unsupported);
+        let native = dir.path().join("claude.exe");
+        assert_eq!(native_first(vec![shim.clone(), native.clone()]), Some(native));
+        assert_eq!(native_first(vec![shim.clone()]), Some(shim));
     }
 
     #[test]
