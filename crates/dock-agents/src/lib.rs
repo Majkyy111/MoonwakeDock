@@ -120,11 +120,21 @@ pub fn detect_tools() -> Vec<Tool> {
     tools
 }
 
+#[cfg(windows)]
+fn quiet(command: &mut Command) -> &mut Command {
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000)
+}
+
+#[cfg(not(windows))]
+fn quiet(command: &mut Command) -> &mut Command {
+    command
+}
+
 fn read_version(program: &Path, args: &[&str]) -> Option<String> {
     if args.is_empty() {
         return None;
     }
-    let output = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let output = quiet(Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null())).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -406,7 +416,7 @@ fn run_status_command(payload: &[u8], shell: &Path, command: &str) -> io::Result
         let utf16: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
         ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"].map(str::to_string).into_iter().chain([BASE64.encode(utf16)]).collect()
     };
-    let mut child = Command::new(shell).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut child = quiet(Command::new(shell).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn()?;
     let (mut stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let payload = payload.to_vec();
     thread::spawn(move || stdin.write_all(&payload));

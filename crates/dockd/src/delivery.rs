@@ -33,14 +33,17 @@ fn sender(app: &App, caller: &Caller) -> Result<Sender, crate::Failure> {
 }
 
 fn send(app: &App, caller: &Caller, input: Outgoing, kind: Kind) -> Reply {
+    let to = app.target(caller, input.to_session_id)?;
     let mode = match (input.mode.as_deref(), &kind) {
+        _ if to == OWNER => Mode::Inbox,
         (Some("now"), _) | (None, Kind::Message) => Mode::Now,
         (Some("when-idle"), _) | (None, Kind::Prompt) => Mode::WhenIdle,
         (Some("inbox"), _) => Mode::Inbox,
         (Some(other), _) => return Err(failure(StatusCode::BAD_REQUEST, format!("unknown mode: {other}"))),
     };
-    let to = app.target(caller, input.to_session_id)?;
-    app.record(&to)?;
+    if to != OWNER {
+        app.record(&to)?;
+    }
     let id = app.queue.lock().unwrap().push(clock(), sender(app, caller)?, NewDelivery { kind, mode, send_at: input.send_at, to, text: input.text }).map_err(|why| failure(StatusCode::TOO_MANY_REQUESTS, why))?;
     app.save_queue().map_err(broken)?;
     Ok(Json(json!({ "id": id, "state": "waiting" })))

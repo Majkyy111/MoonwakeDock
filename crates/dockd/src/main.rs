@@ -1,4 +1,4 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 use axum::{
     extract::{
@@ -939,8 +939,13 @@ mod tests {
         tokio::spawn(delivery::run(app.clone()));
         let (status, queued) = call(&app, "POST", "/v1/prompt", "owner", json!({ "toSessionId": id, "text": "echo queued-prompt-ok" })).await;
         assert_eq!((status, queued["state"].as_str()), (StatusCode::OK, Some("waiting")));
-        let screen = screen_with(&app, "/v1/terminal?lines=80", &token, "Prompt from agent the owner", 1).await;
-        assert!(screen.contains("Prompt from agent the owner") && screen.contains("queued-prompt-ok"), "screen: {screen:?}");
+        let screen = screen_with(&app, "/v1/terminal?lines=80", &token, "queued-prompt-ok", 2).await;
+        assert_eq!(screen.matches("queued-prompt-ok").count(), 2, "screen: {screen:?}");
+        assert!(!screen.contains("Prompt from"), "screen: {screen:?}");
+        let (status, _) = call(&app, "POST", "/v1/messages", &token, json!({ "toSessionId": "owner", "text": "for the owner" })).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, inbox) = call(&app, "GET", "/v1/messages", "owner", Value::Null).await;
+        assert_eq!(inbox[0]["text"], "for the owner", "{inbox}");
         let (_, sent) = call(&app, "GET", "/v1/prompts", "owner", Value::Null).await;
         assert_eq!(sent[0]["state"], "Delivered", "{sent}");
         assert_eq!(call(&app, "POST", "/v1/messages", "owner", json!({ "toSessionId": id, "text": "note for later", "mode": "inbox" })).await.0, StatusCode::OK);

@@ -63,6 +63,9 @@ impl Delivery {
             Kind::Message => "Message",
         };
         let Sender { session_id, name, workspace } = &self.from;
+        if session_id == "owner" {
+            return self.text.clone();
+        }
         format!("[{kind} from agent {name} (session {session_id}, workspace {workspace}). Reply through the Agent Harbor API if a response is needed.]\n{}", self.text)
     }
 }
