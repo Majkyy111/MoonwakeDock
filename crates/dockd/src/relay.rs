@@ -127,6 +127,11 @@ mod tests {
         assert_eq!(ask("near-owner", "GET", "/v1/remote/m1/v1/me".into(), Value::Null).await, (200, json!({ "app": crate::APP_NAME, "owner": true })));
         assert_eq!(ask("near-owner", "GET", "/v1/remote/nowhere/v1/me".into(), Value::Null).await.0, 404);
         assert_eq!(ask("wrong", "GET", "/v1/remote/m1/v1/me".into(), Value::Null).await.0, 401);
+        let (_, here) = ask("near-owner", "POST", "/v1/workspaces".into(), json!({ "name": "Here", "folder": near_dir.path() })).await;
+        let (status, local) = ask("near-owner", "POST", "/v1/sessions".into(), json!({ "agentId": "shell", "workspaceId": here["id"], "name": "Near shell" })).await;
+        assert_eq!(status, 200, "{local}");
+        let session_token: &'static str = Box::leak(near.stored.lock().unwrap().sessions.iter().find(|session| session.name == "Near shell").unwrap().token.clone().into_boxed_str());
+        assert_eq!(ask(session_token, "GET", "/v1/remote/m1/v1/me".into(), Value::Null).await, (403, json!({ "error": "only the owner reaches other machines" })));
         let (status, workspace) = ask("near-owner", "POST", "/v1/remote/Far/v1/workspaces".into(), json!({ "name": "Over there", "folder": far_dir.path() })).await;
         assert_eq!(status, 200, "{workspace}");
         assert!(far.stored.lock().unwrap().workspaces.iter().any(|known| known.name == "Over there"));
@@ -139,6 +144,8 @@ mod tests {
         use tokio_tungstenite::tungstenite::Message as Wire;
         let socket_url = format!("ws://{near_address}/v1/remote/m1/v1/terminal/ws?id={id}&token=");
         assert!(tokio_tungstenite::connect_async(format!("{socket_url}wrong")).await.is_err());
+        let refused = tokio_tungstenite::connect_async(format!("{socket_url}{session_token}")).await.err().unwrap();
+        assert!(matches!(&refused, tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == 403), "{refused}");
         let (mut socket, _) = tokio_tungstenite::connect_async(format!("{socket_url}near-owner")).await.unwrap();
         socket.send(Wire::Text("{\"cols\":100,\"rows\":30}".into())).await.unwrap();
         socket.send(Wire::Binary("echo relay-is-live\r".into())).await.unwrap();
@@ -150,5 +157,6 @@ mod tests {
         }
         assert!(seen.matches("relay-is-live").count() >= 2, "stream: {seen:?}");
         assert_eq!(ask("near-owner", "POST", "/v1/remote/m1/v1/sessions/delete".into(), json!({ "sessionId": id })).await.0, 200);
+        assert_eq!(ask("near-owner", "POST", "/v1/sessions/delete".into(), json!({ "sessionId": local["sessionId"] })).await.0, 200);
     }
 }
