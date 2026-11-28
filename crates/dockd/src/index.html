@@ -135,6 +135,8 @@
   .row.ended .model { color: var(--text-3); background: none; box-shadow: none; font-family: inherit; }
   .dot.ended { background: none; box-shadow: inset 0 0 0 1.5px var(--text-3); }
   .bar .state.ended { background: var(--fill); color: var(--text-2); }
+  .dot.resuming { background: var(--text-3); animation: breathe 1.6s ease-in-out infinite; }
+  .bar .state.resuming { background: var(--fill); color: var(--text-2); animation: breathe 1.6s ease-in-out infinite; }
   .bar button.primary { flex: none; height: 24px; padding: 0 12px; }
   #tree .card { margin: 8px 4px; font-size: 12.5px; }
   button:disabled { opacity: .45; cursor: default; }
@@ -426,7 +428,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const CLEAR_KEYS = ["\x0b", "\x15"], CLEAR_ROUNDS = 30, CLEAR_GAP_MS = 6;
-const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you", ended: "ended" };
+const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you", ended: "ended", resuming: "resuming" };
 const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
 const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920, LOCAL = "", ANSWER_MS = 8000, RETRY_OFFLINE_MS = 10000, ENDED_SHOWN = 40, EARLY_KEYS = 256, REPLAY_FRAMES = 2, REPLAY_LIMIT_MS = 3000, CURSOR_REPORT = /\x1b\[\d+;\d+R/g, TERMINAL_REPLY = /^(\x1b\[[?>]?[\d;]*[Rc]|\x1b\[[IO])+$/, ROOMY_WIDTH = 1500;
 const MAX_TILES = 9, TILE_MIN_W = 300, TILE_MIN_H = 150, EDGE_DROP = 48;
@@ -559,7 +561,8 @@ async function api(path, body, machine = at(), patient = false) {
 const everyone = () => [...machines.values()].flatMap((machine) => machine.sessions);
 const byId = (id) => everyone().find((one) => one.sessionId === id);
 const homeOf = (session) => machines.get(session.machine) || machines.get(LOCAL);
-const stateOf = (session) => (!session.live ? "ended" : session.needsUser ? "needs" : session.status);
+const resuming = (session) => !session.live && session.status === "resuming";
+const stateOf = (session) => (resuming(session) ? "resuming" : !session.live ? "ended" : session.needsUser ? "needs" : session.status);
 const modelOf = (session) => session.model || session.agentId;
 const shortModel = (session) => modelOf(session).replace(/^claude-/, "");
 const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -859,10 +862,10 @@ function bars(animate) {
     if (machine.id !== LOCAL) bar.append(node("span", "where", machine.name));
     bar.append(node("span", "fact", session.providerName ? "provider key" : session.accountName || "default login"), Object.assign(node("span", "folder", session.workingFolder.split(/[\\/]/).filter(Boolean).slice(-2).join("\\")), { title: session.workingFolder }));
     if (session.live) bar.append(node("span", "fact" + (context >= 85 ? " full" : context >= 60 ? " hot" : ""), context == null ? "context n/a" : `context ${Math.round(context)}%`));
-    bar.append(node("span", "state " + state + (animate && changed(session) ? " flip" : ""), session.live ? STATE_TEXT[state] : `ended ${session.endedAt ? clock(session.endedAt) : ""}`));
+    bar.append(node("span", "state " + state + (animate && changed(session) ? " flip" : ""), state !== "ended" ? STATE_TEXT[state] : `ended ${session.endedAt ? clock(session.endedAt) : ""}`));
     if (!session.live && session.endedReason) bar.append(Object.assign(node("span", "fact", session.endedReason), { title: session.endedReason }));
     if (open.get(session.sessionId)?.selected) bar.append(node("span", "hint", "prompt selected: Backspace clears it"));
-    if (!session.live) bar.append(button("Resume", guard(() => resume(session)), "primary"));
+    if (state === "ended") bar.append(button("Resume", guard(() => resume(session)), "primary"));
     bar.append(...webButton(session));
     if (tiles.length > 1) bar.append(Object.assign(button("", () => zoom(id), "x zoom"), { innerHTML: ZOOM_ICON, title: zoomed ? "Back to all tiles (or double-click the bar)" : "Show only this terminal (or double-click the bar)" }));
     bar.append(Object.assign(button("×", guard(() => endSession(session)), "x"), { title: session.live ? "End this session" : "Delete this session and its history" }));
@@ -871,10 +874,10 @@ function bars(animate) {
 
 const press = (made, run, title) => Object.assign(made, { title, tabIndex: 0, onclick: run, onkeydown: (event) => { if (event.key === "Enter") run(); } });
 function sessionRow(session) {
-  const state = stateOf(session), row = node("div", "row" + (tiles.includes(session.sessionId) ? " open" : "") + (session.live ? "" : " ended")), name = node("span", "name", session.name);
+  const state = stateOf(session), row = node("div", "row" + (tiles.includes(session.sessionId) ? " open" : "") + (state === "ended" ? " ended" : "")), name = node("span", "name", session.name);
   if (!session.live && session.endedReason) name.append(node("small", "", session.endedReason));
   const end = Object.assign(button("×", guard((event) => { event.stopPropagation(); return endSession(session); }), "x"), { title: session.live ? "End this session" : "Delete this session and its history" });
-  row.append(node("span", "dot " + state + (changed(session) ? " flip" : "")), name, node("span", "model", session.live ? shortModel(session) : day(session.endedAt || session.createdAt)), ...(session.live && session.providerName ? [node("span", "via", session.providerName)] : []), end);
+  row.append(node("span", "dot " + state + (changed(session) ? " flip" : "")), name, node("span", "model", state !== "ended" ? shortModel(session) : day(session.endedAt || session.createdAt)), ...(session.live && session.providerName ? [node("span", "via", session.providerName)] : []), end);
   return press(row, () => show(session.sessionId), `${session.name} · ${modelOf(session)} · ${STATE_TEXT[state]}\n${session.workingFolder}${!session.live && session.endedReason ? "\n" + session.endedReason : ""}`);
 }
 
@@ -936,7 +939,7 @@ function drawChrome() {
     : card(...trouble(machine)));
   for (const space of machine.online ? machine.spaces : []) {
     const head = node("div", "space"), mine = machine.sessions.filter((one) => one.workspaceId === space.id);
-    const running = mine.filter((one) => one.live), ended = mine.filter((one) => !one.live).sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0));
+    const running = mine.filter((one) => stateOf(one) !== "ended"), ended = mine.filter((one) => stateOf(one) === "ended").sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0));
     const add = Object.assign(button("+", (event) => launchMenu(space.id, event.currentTarget), "x"), { title: `New session in ${space.name}` });
     const more = Object.assign(button("⋯", (event) => spaceMenu(space, event.currentTarget), "x dots"), { title: "Rename or remove this workspace" });
     head.append(Object.assign(node("span", "", space.name), { title: space.folder }), more, add);
@@ -980,7 +983,7 @@ function drawChrome() {
 }
 
 function board() {
-  const others = everyone().filter((one) => one.live && !tiles.includes(one.sessionId)).sort((a, b) => !!b.needsUser - !!a.needsUser), roomy = tiles.length === 1 && innerWidth >= ROOMY_WIDTH, box = $("board");
+  const others = everyone().filter((one) => stateOf(one) !== "ended" && !tiles.includes(one.sessionId)).sort((a, b) => !!b.needsUser - !!a.needsUser), roomy = tiles.length === 1 && innerWidth >= ROOMY_WIDTH, box = $("board");
   box.hidden = !roomy;
   if (!roomy) return;
   const idle = (seconds) => (seconds < 90 ? "output just now" : seconds < 5400 ? `quiet for ${Math.round(seconds / 60)} min` : `quiet for ${Math.round(seconds / 3600)} h`);
@@ -1193,6 +1196,7 @@ async function refresh() {
   for (const [id, one] of [...open]) {
     const session = byId(id);
     if (!session) closeTab(id);
+    else if (resuming(session)) continue;
     else if (!session.live && one.live && tiles.length > 1) { tiles = tiles.filter((tile) => tile !== id); layout(); }
     else if (session.live !== one.live || (session.live && !one.socket && homeOf(session).online)) { one.socket?.close(); one.connect(); }
   }
@@ -1522,7 +1526,7 @@ document.addEventListener("keydown", (event) => {
   drawChrome();
 });
 
-guard(async () => { await loadMachines(); await refresh(); const alive = tiles.filter((id) => byId(id)?.live); if (alive.length) tiles = alive; layout(); open.get(tiles[focus])?.term.focus(); await mail(); await browsers(); })();
+guard(async () => { await loadMachines(); await refresh(); const alive = tiles.filter((id) => byId(id) && stateOf(byId(id)) !== "ended"); if (alive.length) tiles = alive; layout(); open.get(tiles[focus])?.term.focus(); await mail(); await browsers(); })();
 setInterval(refresh, 2000);
 setInterval(mail, 4000);
 setInterval(browsers, BROWSER_MS);
