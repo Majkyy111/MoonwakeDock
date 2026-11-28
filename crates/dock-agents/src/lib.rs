@@ -565,66 +565,6 @@ Base URL in HARBOR_API_URL; send the Authorization header as the word Bearer, a 
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct HarborImport {
-    pub accounts: Vec<(String, String, PathBuf)>,
-    pub skill_dirs: Vec<PathBuf>,
-    pub mcp_servers: serde_json::Map<String, Value>,
-    pub skipped: Vec<(String, String)>,
-}
-
-pub fn harbor_import(harbor_dir: &Path) -> io::Result<HarborImport> {
-    let state: Value = serde_json::from_slice(&fs::read(harbor_dir.join("state.json"))?)?;
-    let mut import = HarborImport::default();
-    let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
-    for account in state["accounts"].as_array().into_iter().flatten() {
-        let profile = harbor_dir.join("profiles").join(text(&account["id"]));
-        let reason = match (account["provider"].as_str(), account["kind"].as_str()) {
-            (Some("claude"), Some("browser-login")) if profile.is_dir() => None,
-            (Some("claude"), Some("browser-login")) => Some("its profile folder is missing"),
-            (Some("claude"), _) => Some("an API-key account: add it by hand"),
-            _ => Some("not a Claude account"),
-        };
-        match reason {
-            None => import.accounts.push((text(&account["label"]), "claude".into(), profile)),
-            Some(reason) => import.skipped.push((format!("account {}", text(&account["label"])), reason.into())),
-        }
-    }
-    for skill in state["settings"]["skills"].as_array().into_iter().flatten().filter(|skill| skill["enabled"] == true) {
-        let dir = harbor_dir.join("skills").join(text(&skill["name"]));
-        if dir.join("SKILL.md").is_file() {
-            import.skill_dirs.push(dir);
-        }
-    }
-    for server in state["settings"]["mcpServers"].as_array().into_iter().flatten() {
-        let name = text(&server["name"]);
-        let args: Vec<String> = server["args"].as_array().into_iter().flatten().map(text).collect();
-        let definition = if !text(&server["url"]).is_empty() {
-            json!({ "type": "http", "url": server["url"], "headers": server.get("headers").filter(|headers| headers.is_object()).cloned().unwrap_or_else(|| json!({})) })
-        } else {
-            let mut stdio = json!({ "command": server["command"], "args": args, "env": server.get("env").filter(|env| env.is_object()).cloned().unwrap_or_else(|| json!({})) });
-            if args.iter().any(|arg| arg == "--isolated") {
-                stdio["perSession"] = json!(true);
-            }
-            stdio
-        };
-        let reason = if server["enabled"] != true {
-            Some("turned off in Harbor")
-        } else if args.iter().any(|arg| arg.replace('\\', "/").contains("/mcp-bundle/browser/")) {
-            Some("Harbor's own browser bridge")
-        } else if definition["command"] == "" {
-            Some("it has no command or url")
-        } else {
-            None
-        };
-        match reason {
-            None => drop(import.mcp_servers.insert(name, definition)),
-            Some(reason) => import.skipped.push((format!("MCP server {name}"), reason.into())),
-        }
-    }
-    Ok(import)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -989,59 +929,5 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         terminal.kill();
-    }
-
-    #[test]
-    fn harbor_import_reads_accounts_skills_and_servers_without_writing() {
-        let dir = tempfile::tempdir().unwrap();
-        let harbor = dir.path();
-        for folder in ["profiles/acc-1", "skills/on", "skills/off", "skills/gone"] {
-            fs::create_dir_all(harbor.join(folder)).unwrap();
-        }
-        fs::write(harbor.join("skills/on/SKILL.md"), "x").unwrap();
-        fs::write(harbor.join("skills/off/SKILL.md"), "x").unwrap();
-        let state = json!({
-            "accounts": [
-                { "id": "acc-1", "label": "Main", "provider": "claude", "kind": "browser-login" },
-                { "id": "acc-2", "label": "Lost", "provider": "claude", "kind": "browser-login" },
-                { "id": "acc-3", "label": "Key", "provider": "claude", "kind": "model-provider" },
-                { "id": "acc-4", "label": "Other", "provider": "codex", "kind": "browser-login" }
-            ],
-            "settings": {
-                "skills": [{ "name": "on", "enabled": true }, { "name": "off", "enabled": false }, { "name": "gone", "enabled": true }],
-                "mcpServers": [
-                    { "name": "tool", "command": "C:\\x\\tool.exe", "args": ["mcp"], "env": { "API_KEY": "s3cret" }, "enabled": true },
-                    { "name": "playwright", "command": "node", "args": ["cli.js", "--isolated"], "enabled": true, "builtIn": true },
-                    { "name": "docs", "command": "", "args": [], "url": "https://docs.example/mcp", "enabled": true },
-                    { "name": "browser", "command": "node", "args": ["D:\\Agent Harbor\\resources\\mcp-bundle\\browser\\src\\index.js"], "enabled": true },
-                    { "name": "unused", "command": "x", "args": [], "enabled": false },
-                    { "name": "empty", "command": "", "args": [], "enabled": true }
-                ]
-            }
-        });
-        fs::write(harbor.join("state.json"), state.to_string()).unwrap();
-        let before = fs::metadata(harbor.join("state.json")).unwrap().modified().unwrap();
-        let import = harbor_import(harbor).unwrap();
-        assert_eq!(import.accounts, [("Main".to_string(), "claude".to_string(), harbor.join("profiles").join("acc-1"))]);
-        assert_eq!(import.skill_dirs, [harbor.join("skills").join("on")]);
-        assert_eq!(import.mcp_servers.keys().collect::<Vec<_>>(), ["docs", "playwright", "tool"]);
-        assert_eq!(import.mcp_servers["tool"], json!({ "command": "C:\\x\\tool.exe", "args": ["mcp"], "env": { "API_KEY": "s3cret" } }));
-        assert_eq!(import.mcp_servers["playwright"]["perSession"], true);
-        assert_eq!(import.mcp_servers["docs"], json!({ "type": "http", "url": "https://docs.example/mcp", "headers": {} }));
-        let skipped: Vec<(&str, &str)> = import.skipped.iter().map(|(what, why)| (what.as_str(), why.as_str())).collect();
-        assert_eq!(
-            skipped,
-            [
-                ("account Lost", "its profile folder is missing"),
-                ("account Key", "an API-key account: add it by hand"),
-                ("account Other", "not a Claude account"),
-                ("MCP server browser", "Harbor's own browser bridge"),
-                ("MCP server unused", "turned off in Harbor"),
-                ("MCP server empty", "it has no command or url"),
-            ]
-        );
-        assert_eq!(fs::metadata(harbor.join("state.json")).unwrap().modified().unwrap(), before);
-        assert_eq!(fs::read_dir(harbor).unwrap().count(), 3);
-        assert_eq!(harbor_import(&harbor.join("missing")).err().map(|error| error.kind()), Some(ErrorKind::NotFound));
     }
 }

@@ -22,6 +22,8 @@ use dock_term::{keys_to_bytes, needs_user, read_history_tail, Terminal};
 
 mod delivery;
 #[cfg(windows)]
+mod install;
+#[cfg(windows)]
 mod shell;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -391,7 +393,7 @@ async fn authorize(State(app): State<App>, mut request: Request, next: Next) -> 
 }
 
 async fn index() -> Json<Value> {
-    Json(json!({ "app": APP_NAME, "endpoints": ENDPOINTS }))
+    Json(json!({ "app": APP_NAME, "version": install::VERSION, "endpoints": ENDPOINTS }))
 }
 
 async fn me(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
@@ -608,7 +610,10 @@ async fn settings(State(app): State<App>, Extension(caller): Extension<Caller>, 
         stored.discord_presence = on;
         app.save(&stored).map_err(broken)?;
     }
-    Ok(Json(json!({ "discordPresence": stored.discord_presence })))
+    if let Some(on) = input["startWithWindows"].as_bool().filter(|_| caller.0.is_none()) {
+        install::set_autostart(on).map_err(broken)?;
+    }
+    Ok(Json(json!({ "discordPresence": stored.discord_presence, "startWithWindows": install::autostart(), "version": install::VERSION })))
 }
 
 async fn skills(State(app): State<App>) -> Json<Value> {
@@ -1017,6 +1022,11 @@ fn main() {
                 let _ = turn_hook(kind, io::stdin(), |key| env::var(key).ok());
             }
             return;
+        }
+        #[cfg(windows)]
+        Some(argument @ ("--install" | "--uninstall")) => {
+            let purge = args.iter().any(|flag| flag == "--purge").then(|| data_home().join(APP_NAME));
+            std::process::exit(i32::from(install::run(argument, purge.as_deref()).is_err()));
         }
         _ => {}
     }

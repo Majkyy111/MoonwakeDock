@@ -476,7 +476,7 @@ pub fn window(url: &str, data_dir: &Path) {
     };
     let window = builder.build(&event_loop).expect("the window");
     let (url, profile, proxy) = (url.to_owned(), data_dir.join("webview"), event_loop.create_proxy());
-    let mut view = Some(page(&window, &url, &profile, proxy.clone()));
+    let mut view = (!std::env::args().any(|argument| argument == "--tray")).then(|| page(&window, &url, &profile, proxy.clone()));
 
     let menu = Menu::new();
     let _ = menu.append_items(&[&MenuItem::with_id("open", "Open", true, None), &MenuItem::with_id("quit", "Quit", true, None)]);
