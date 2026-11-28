@@ -43,7 +43,9 @@ Measured on 28 November 2026 with the 0.1.0 release build on the development PC 
 ## Install
 
 1. Install [Claude Code](https://claude.com/claude-code) (and Codex if you use it) and sign in once. The native installer and the npm package both work; when both are on PATH, MoonwakeDock uses the native one.
-2. Run `MoonwakeDock.exe --install`. It copies itself to `%LOCALAPPDATA%\Programs\MoonwakeDock`, adds a Start menu entry and an entry under Apps in Windows Settings. No administrator rights are needed.
+2. Put `MoonwakeDock.exe` and `WebView2Loader.dll` in the same folder and run `MoonwakeDock.exe --install`. It copies itself and the DLL to `%LOCALAPPDATA%\Programs\MoonwakeDock`, adds a Start menu entry and an entry under Apps in Windows Settings. No administrator rights are needed.
+
+The exe and `WebView2Loader.dll` always travel together: without the DLL beside it, Windows refuses to start the exe at all (error 0xC0000135), before MoonwakeDock can show any message, and that includes `--install`. When you copy the program anywhere, take both files.
 3. Start MoonwakeDock from the Start menu, add a workspace and start a session.
 
 `MoonwakeDock.exe --uninstall` removes it again. The program also runs without installing: just start the exe.
@@ -66,7 +68,7 @@ Needs Windows 10 or 11, the Rust toolchain and the WebView2 runtime (part of Win
 cargo build --release -p dockd
 ```
 
-The program is `target\release\MoonwakeDock.exe`. `cargo test -p <crate>` runs one crate's tests.
+The program is `target\release\MoonwakeDock.exe`; the build puts `WebView2Loader.dll` next to it, and the two belong together. `cargo test -p <crate>` runs one crate's tests.
 
 ## Licences
 

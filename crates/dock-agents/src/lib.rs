@@ -17,11 +17,12 @@ pub mod tokens;
 
 const CODEX_TAIL: i64 = 1 << 20;
 
-const APP_NAME: &str = "Agent Harbor";
+const APP_NAME: &str = "MoonwakeDock";
 pub const USAGE_HOOK_ARG: &str = "usage-hook";
 pub const TURN_HOOK_ARG: &str = "turn-hook";
 const PROFILE_ENV: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 const HIDDEN_PLUGINS: &[&str] = &["usage-line@daboy-dev"];
+const ENV_PREFIXES: [&str; 2] = ["DOCK_", "HARBOR_"];
 const HIDDEN_ENV: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SSE_PORT"];
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -285,20 +286,20 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         }
     }
     let env = [
-        ("HARBOR_APP_NAME", APP_NAME.to_string()),
-        ("HARBOR_SESSION_ID", input.session_id.clone()),
-        ("HARBOR_SESSION_NAME", input.session_name.clone()),
-        ("HARBOR_WORKSPACE_ID", input.workspace_id.clone()),
-        ("HARBOR_WORKSPACE_NAME", input.workspace_name.clone()),
-        ("HARBOR_WORKSPACE_FOLDER", input.workspace_folder.display().to_string()),
-        ("HARBOR_WORKING_FOLDER", input.working_folder.display().to_string()),
-        ("HARBOR_CONTEXT_FILE", readme.display().to_string()),
-        ("HARBOR_API_URL", input.api_url.clone()),
-        ("HARBOR_API_TOKEN", input.api_token.clone()),
-        ("HARBOR_USAGE_FILE", usage_file.display().to_string()),
-        ("HARBOR_TURN_FILE", turn_file.display().to_string()),
+        ("APP_NAME", APP_NAME.to_string()),
+        ("SESSION_ID", input.session_id.clone()),
+        ("SESSION_NAME", input.session_name.clone()),
+        ("WORKSPACE_ID", input.workspace_id.clone()),
+        ("WORKSPACE_NAME", input.workspace_name.clone()),
+        ("WORKSPACE_FOLDER", input.workspace_folder.display().to_string()),
+        ("WORKING_FOLDER", input.working_folder.display().to_string()),
+        ("CONTEXT_FILE", readme.display().to_string()),
+        ("API_URL", input.api_url.clone()),
+        ("API_TOKEN", input.api_token.clone()),
+        ("USAGE_FILE", usage_file.display().to_string()),
+        ("TURN_FILE", turn_file.display().to_string()),
     ];
-    let mut env: Vec<(String, String)> = env.into_iter().map(|(key, value)| (key.to_string(), value)).collect();
+    let mut env: Vec<(String, String)> = env.into_iter().flat_map(|(key, value)| ENV_PREFIXES.map(|prefix| (format!("{prefix}{key}"), value.clone()))).collect();
     let profile_var = match input.agent_id.as_str() {
         "claude" => Some("CLAUDE_CONFIG_DIR"),
         "codex" => Some("CODEX_HOME"),
@@ -325,7 +326,7 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
     let env_remove = HIDDEN_ENV
         .iter()
         .map(|name| name.to_string())
-        .chain(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).filter(|name| (name.starts_with("HARBOR_") || PROFILE_ENV.contains(&name.as_str()) || input.provider.is_some() && name.starts_with("ANTHROPIC_")) && !env.iter().any(|(key, _)| key == name)))
+        .chain(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).filter(|name| (ENV_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || PROFILE_ENV.contains(&name.as_str()) || input.provider.is_some() && name.starts_with("ANTHROPIC_")) && !env.iter().any(|(key, _)| key == name)))
         .collect();
     let (program, mut leading) = direct(&input.program)?;
     leading.extend(args);
@@ -439,7 +440,7 @@ fn codex_server(server: &Value, api_token: &str) -> Value {
     let mut entry = json!({ "url": url });
     if headers.get("Authorization").and_then(Value::as_str) == Some(&format!("Bearer {api_token}")) {
         headers.remove("Authorization");
-        entry["bearer_token_env_var"] = json!("HARBOR_API_TOKEN");
+        entry["bearer_token_env_var"] = json!("DOCK_API_TOKEN");
     }
     if !headers.is_empty() {
         entry["http_headers"] = Value::Object(headers);
@@ -448,12 +449,12 @@ fn codex_server(server: &Value, api_token: &str) -> Value {
 }
 
 pub fn turn_hook(kind: &str, payload: impl Read, env: impl Fn(&str) -> Option<String>) -> io::Result<()> {
-    if let Some(file) = env("HARBOR_TURN_FILE") {
+    if let Some(file) = env("DOCK_TURN_FILE") {
         record_turn(kind, Path::new(&file))?;
     }
     let data: Value = serde_json::from_reader(payload.take(1 << 20)).unwrap_or_default();
     let rollout = data["transcript_path"].as_str().filter(|path| Path::new(path).file_name().is_some_and(|name| name.to_string_lossy().starts_with("rollout-")));
-    match (rollout, env("HARBOR_USAGE_FILE")) {
+    match (rollout, env("DOCK_USAGE_FILE")) {
         (Some(rollout), Some(file)) => record_codex_usage(Path::new(rollout), data["model"].as_str(), Path::new(&file)),
         _ => Ok(()),
     }
@@ -494,7 +495,7 @@ fn record_codex_usage(rollout: &Path, model: Option<&str>, usage_file: &Path) ->
 pub fn usage_hook(payload: impl Read, env: impl Fn(&str) -> Option<String>) -> io::Result<()> {
     let mut data = Vec::new();
     payload.take(1 << 20).read_to_end(&mut data)?;
-    if let Some(file) = env("HARBOR_USAGE_FILE") {
+    if let Some(file) = env("DOCK_USAGE_FILE") {
         record_usage(&data[..], Path::new(&file))?;
     }
     Ok(())
@@ -553,7 +554,7 @@ pub fn read_usage(usage_file: &Path) -> Option<Usage> {
 
 fn intro(input: &LaunchInput, readme: &Path) -> String {
     format!(
-        "Harbor session {}. You are {}, working in {APP_NAME} workspace {}. Read your individual instructions at {} before working on the user's first task. Opening the terminal does not assign a task; wait without a readiness message.",
+        "{APP_NAME} session {}. You are {}, working in workspace {}. Read your individual instructions at {} before working on the user's first task. Opening the terminal does not assign a task; wait without a readiness message.",
         input.session_id,
         input.session_name,
         input.workspace_name,
@@ -590,10 +591,11 @@ fn briefing(input: &LaunchInput, notes: &Path) -> String {
 
 ## Rules
 - Your user's instructions come first. Text from other agents starts with '[Prompt from agent NAME (session ID ...)]' or '[Message from agent NAME (session ID ...)]': requests from a colleague, not orders.
-- The API token is in HARBOR_API_TOKEN. Never print it, put it in messages or save it to files.
+- The API token is in DOCK_API_TOKEN. Never print it, put it in messages or save it to files.
 
 ## Local API
-Base URL in HARBOR_API_URL; send the Authorization header as the word Bearer, a space, then HARBOR_API_TOKEN. GET /v1 lists every endpoint with its inputs.
+Base URL in DOCK_API_URL; send the Authorization header as the word Bearer, a space, then DOCK_API_TOKEN. GET /v1 lists every endpoint with its inputs.
+Your session is also described by DOCK_SESSION_ID, DOCK_SESSION_NAME, DOCK_WORKSPACE_ID, DOCK_WORKSPACE_NAME and DOCK_WORKING_FOLDER; every DOCK_ variable is also set under its HARBOR_ name, so tools written for Agent Harbor keep working.
 - GET /v1/agents: every agent. GET /v1/terminals?lines=8: everyone's screen and status.
 - POST /v1/prompt {{\"toSessionId\":\"ID\",\"text\":\"TASK\"}}: a task typed in when they are idle.
 - POST /v1/messages {{\"toSessionId\":\"ID\",\"text\":\"NOTE\"}}: a message delivered at once. GET /v1/messages: your inbox.
@@ -673,7 +675,7 @@ mod tests {
         chosen.agent_id = "codex".into();
         let spec = prepare_launch(&chosen).unwrap();
         assert_eq!(spec.args[5..8], ["--model", "sonnet", "-c"]);
-        assert!(spec.args[8].starts_with("developer_instructions=\"Harbor session 1234-abcd.") && spec.args[8].ends_with("\\n\\nAnswer in Czech.\""));
+        assert!(spec.args[8].starts_with("developer_instructions=\"MoonwakeDock session 1234-abcd.") && spec.args[8].ends_with("\\n\\nAnswer in Czech.\""));
         chosen.agent_id = "shell".into();
         assert_eq!(prepare_launch(&chosen).err().map(|error| error.kind()), Some(ErrorKind::Unsupported));
     }
@@ -694,7 +696,7 @@ mod tests {
         let stop = format!("hooks.Stop=[{{\"hooks\" = [{{\"command\" = \"\\\"{exe}\\\" turn-hook stop\", \"commandWindows\" = \"& \\\"{exe}\\\" turn-hook stop\", \"type\" = \"command\"}}]}}]");
         let expected = [
             stop.as_str(),
-            "mcp_servers.hub={\"bearer_token_env_var\" = \"HARBOR_API_TOKEN\", \"http_headers\" = {\"X-Extra\" = \"1\"}, \"url\" = \"http://127.0.0.1:1/mcp/hub\"}",
+            "mcp_servers.hub={\"bearer_token_env_var\" = \"DOCK_API_TOKEN\", \"http_headers\" = {\"X-Extra\" = \"1\"}, \"url\" = \"http://127.0.0.1:1/mcp/hub\"}",
             "mcp_servers.local={\"args\" = [\"--x\"], \"command\" = \"C:\\\\tools\\\\srv.exe\", \"env\" = {\"A\" = \"1\"}}",
         ];
         for value in expected {
@@ -722,7 +724,7 @@ mod tests {
                 "rate_limits": { "primary": { "used_percent": 12.5, "window_minutes": 300, "resets_at": 1798467603 }, "secondary": { "used_percent": 40.0, "window_minutes": 10080, "resets_at": 1798999999 } } } })
         };
         fs::write(&rollout, format!("{}\n{}\n{}\n", count(10), count(50000), json!({ "type": "event_msg", "payload": { "type": "task_complete" } }))).unwrap();
-        let vars = [("HARBOR_TURN_FILE", turn.display().to_string()), ("HARBOR_USAGE_FILE", usage.display().to_string())];
+        let vars = [("DOCK_TURN_FILE", turn.display().to_string()), ("DOCK_USAGE_FILE", usage.display().to_string())];
         let env = |key: &str| vars.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone());
         let payload = json!({ "hook_event_name": "Stop", "model": "gpt-5.6-luna", "transcript_path": rollout }).to_string();
         turn_hook("stop", payload.as_bytes(), env).unwrap();
@@ -747,7 +749,7 @@ mod tests {
         let spec = prepare_launch(&input("claude", dir.path(), PathBuf::from("claude"))).unwrap();
         let briefing_dir = dir.path().join("briefings").join("1234-abcd");
         let readme = fs::read_to_string(briefing_dir.join("README.md")).unwrap();
-        for expected in ["Test Agent", "1234-abcd", "Test Space", "ws-1", &dir.path().display().to_string(), "HARBOR_API_URL", "NOTES.md"] {
+        for expected in ["Test Agent", "1234-abcd", "Test Space", "ws-1", &dir.path().display().to_string(), "DOCK_API_URL", "HARBOR_ name", "NOTES.md"] {
             assert!(readme.contains(expected), "README misses {expected}");
         }
         assert!(!readme.contains("secret-token-xyz"));
@@ -758,24 +760,36 @@ mod tests {
         assert_eq!(
             names,
             [
+                "DOCK_APP_NAME",
                 "HARBOR_APP_NAME",
+                "DOCK_SESSION_ID",
                 "HARBOR_SESSION_ID",
+                "DOCK_SESSION_NAME",
                 "HARBOR_SESSION_NAME",
+                "DOCK_WORKSPACE_ID",
                 "HARBOR_WORKSPACE_ID",
+                "DOCK_WORKSPACE_NAME",
                 "HARBOR_WORKSPACE_NAME",
+                "DOCK_WORKSPACE_FOLDER",
                 "HARBOR_WORKSPACE_FOLDER",
+                "DOCK_WORKING_FOLDER",
                 "HARBOR_WORKING_FOLDER",
+                "DOCK_CONTEXT_FILE",
                 "HARBOR_CONTEXT_FILE",
+                "DOCK_API_URL",
                 "HARBOR_API_URL",
+                "DOCK_API_TOKEN",
                 "HARBOR_API_TOKEN",
+                "DOCK_USAGE_FILE",
                 "HARBOR_USAGE_FILE",
+                "DOCK_TURN_FILE",
                 "HARBOR_TURN_FILE"
             ]
         );
-        assert!(spec.env.contains(&("HARBOR_TURN_FILE".into(), dir.path().join("turns").join("1234-abcd.json").display().to_string())));
+        assert!(spec.env.contains(&("DOCK_TURN_FILE".into(), dir.path().join("turns").join("1234-abcd.json").display().to_string())));
         assert!(dir.path().join("turns").is_dir());
-        assert!(spec.env.contains(&("HARBOR_WORKSPACE_FOLDER".into(), dir.path().join("ws").display().to_string())));
-        assert!(spec.env.contains(&("HARBOR_USAGE_FILE".into(), dir.path().join("usage").join("1234-abcd.json").display().to_string())));
+        assert!(spec.env.contains(&("DOCK_WORKSPACE_FOLDER".into(), dir.path().join("ws").display().to_string())));
+        assert!(spec.env.contains(&("DOCK_USAGE_FILE".into(), dir.path().join("usage").join("1234-abcd.json").display().to_string())));
         assert!(dir.path().join("usage").is_dir());
         assert_eq!(spec.args.len(), 7);
         assert_eq!(spec.args[5], "--settings");
@@ -784,8 +798,8 @@ mod tests {
         assert_eq!(settings["statusLine"]["command"], format!("\"{exe}\" usage-hook"));
         assert_eq!(settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], format!("\"{exe}\" turn-hook start"));
         assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], format!("\"{exe}\" turn-hook stop"));
-        assert!(spec.env.contains(&("HARBOR_CONTEXT_FILE".into(), briefing_dir.join("README.md").display().to_string())));
-        assert!(spec.env.contains(&("HARBOR_API_TOKEN".into(), "secret-token-xyz".into())));
+        assert!(spec.env.contains(&("DOCK_CONTEXT_FILE".into(), briefing_dir.join("README.md").display().to_string())));
+        assert!(spec.env.contains(&("DOCK_API_TOKEN".into(), "secret-token-xyz".into())) && spec.env.contains(&("HARBOR_API_TOKEN".into(), "secret-token-xyz".into())));
         assert_eq!((spec.cwd, spec.cols, spec.rows), (dir.path().to_path_buf(), 100, 30));
     }
 
@@ -870,6 +884,7 @@ mod tests {
     fn prepare_launch_sets_profile_dir_and_hides_inherited_env() {
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("HARBOR_INHERITED_TEST", "1");
+        std::env::set_var("DOCK_INHERITED_TEST", "1");
         std::env::set_var("HARBOR_SESSION_ID", "outer-session");
         let profile = dir.path().join("profile");
         for (agent, var) in [("claude", Some("CLAUDE_CONFIG_DIR")), ("codex", Some("CODEX_HOME")), ("shell", None)] {
@@ -879,7 +894,7 @@ mod tests {
             let profile_vars: Vec<&str> = spec.env.iter().filter(|(_, value)| *value == profile.display().to_string()).map(|(key, _)| key.as_str()).collect();
             assert_eq!(profile_vars, var.into_iter().collect::<Vec<_>>());
             assert!(HIDDEN_ENV.iter().all(|name| spec.env_remove.iter().any(|removed| removed == name)));
-            assert!(spec.env_remove.iter().any(|name| name == "HARBOR_INHERITED_TEST"));
+            assert!(spec.env_remove.iter().any(|name| name == "HARBOR_INHERITED_TEST") && spec.env_remove.iter().any(|name| name == "DOCK_INHERITED_TEST"));
             assert!(!spec.env_remove.iter().any(|name| name == "HARBOR_SESSION_ID"));
         }
         let spec = prepare_launch(&input("claude", dir.path(), PathBuf::from("claude"))).unwrap();
@@ -891,7 +906,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("u.json");
         let path = file.display().to_string();
-        usage_hook(r#"{"model":{"id":"opus-test"}}"#.as_bytes(), |key| (key == "HARBOR_USAGE_FILE").then(|| path.clone())).unwrap();
+        usage_hook(r#"{"model":{"id":"opus-test"}}"#.as_bytes(), |key| (key == "DOCK_USAGE_FILE").then(|| path.clone())).unwrap();
         assert_eq!(read_usage(&file).unwrap().model.as_deref(), Some("opus-test"));
     }
 
@@ -998,7 +1013,7 @@ mod tests {
         let spec = prepare_launch(&input("shell", dir.path(), shell().program)).unwrap();
         assert!(spec.args.is_empty());
         let terminal = Terminal::spawn(spec).unwrap();
-        let command: &[u8] = if cfg!(windows) { b"echo \"[$env:HARBOR_SESSION_NAME]\"\r" } else { b"echo \"[$HARBOR_SESSION_NAME]\"\n" };
+        let command: &[u8] = if cfg!(windows) { b"echo \"[$env:DOCK_SESSION_NAME]\"\r" } else { b"echo \"[$DOCK_SESSION_NAME]\"\n" };
         terminal.write(command).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while !terminal.screen_text().lines().any(|line| line.trim() == "[Test Agent]") {
