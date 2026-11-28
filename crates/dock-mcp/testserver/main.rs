@@ -10,6 +10,7 @@ fn main() {
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
         let params = &message["params"];
+        eprintln!("{} {} {}", message["method"], params["name"], json!({ "requestId": params["requestId"], "progressToken": params["_meta"]["progressToken"] }));
         let Some(id) = message.get("id") else {
             if message["method"] == "notifications/cancelled" {
                 say(json!({ "jsonrpc": "2.0", "method": "notifications/message", "params": { "level": "info", "data": format!("cancelled:{}", params["requestId"]) } }));
@@ -20,7 +21,7 @@ fn main() {
         let tool = params["name"].as_str().unwrap_or("");
         let result = match message["method"].as_str().unwrap_or("") {
             "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} }, "serverInfo": { "name": "test", "version": "1" } }),
-            "tools/list" => json!({ "tools": [{ "name": "pid", "inputSchema": { "type": "object" } }, { "name": "echo", "inputSchema": { "type": "object" } }] }),
+            "tools/list" => json!({ "tools": [{ "name": "pid", "inputSchema": { "type": "object" } }, { "name": "echo", "inputSchema": { "type": "object" } }, { "name": "wait", "description": "Waits until it is cancelled.", "inputSchema": { "type": "object" } }] }),
             "tools/call" if tool == "wait" => continue,
             "tools/call" => {
                 std::thread::sleep(std::time::Duration::from_millis(arguments["ms"].as_u64().unwrap_or(0)));

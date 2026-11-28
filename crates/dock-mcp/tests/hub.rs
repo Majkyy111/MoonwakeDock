@@ -24,7 +24,7 @@ fn test_status(hub: &Hub) -> ServerStatus {
 
 async fn call(hub: &Hub, id: u64, tool: &str, arguments: Value) -> String {
     let request = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
-    let reply = hub.handle("test", request).await.unwrap();
+    let reply = hub.handle_for("test", "", request).await.unwrap();
     assert_eq!(reply["id"], id);
     reply["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{reply}")).to_owned()
 }
@@ -43,22 +43,22 @@ async fn stopped(hub: &Hub) {
 async fn lists_come_from_the_cache_without_a_process() {
     let cache = tempfile::tempdir().unwrap();
     let first = hub(cache.path());
-    assert_eq!(test_status(&first), ServerStatus { name: "test".into(), kind: "stdio", running: false, processes: 0, last_used_ms: None, tools: None, starts: 0 });
-    let listed = first.handle("test", json!({ "jsonrpc": "2.0", "id": "a", "method": "tools/list" })).await.unwrap();
+    assert_eq!(test_status(&first), ServerStatus { name: "test".into(), kind: "stdio", running: false, processes: 0, streams: 0, last_used_ms: None, tools: None, starts: 0 });
+    let listed = first.handle_for("test", "", json!({ "jsonrpc": "2.0", "id": "a", "method": "tools/list" })).await.unwrap();
     assert_eq!(listed["id"], "a");
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 3);
     let status = test_status(&first);
     assert!(status.running && status.starts == 1 && status.last_used_ms.is_some());
     drop(first);
 
     let second = hub(cache.path());
-    let hello = second.handle("test", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } })).await.unwrap();
+    let hello = second.handle_for("test", "", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } })).await.unwrap();
     assert_eq!(hello["result"]["serverInfo"]["name"], "test");
-    assert!(second.handle("test", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.is_none());
-    let listed = second.handle("test", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await.unwrap();
+    assert!(second.handle_for("test", "", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.is_none());
+    let listed = second.handle_for("test", "", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await.unwrap();
     assert_eq!(listed["result"]["tools"][1]["name"], "echo");
-    assert_eq!(second.handle("test", json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })).await.unwrap()["result"], json!({}));
-    assert_eq!(test_status(&second), ServerStatus { name: "test".into(), kind: "stdio", running: false, processes: 0, last_used_ms: None, tools: Some(2), starts: 0 });
+    assert_eq!(second.handle_for("test", "", json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })).await.unwrap()["result"], json!({}));
+    assert_eq!(test_status(&second), ServerStatus { name: "test".into(), kind: "stdio", running: false, processes: 0, streams: 0, last_used_ms: None, tools: Some(3), starts: 0 });
 
     second.set_servers(servers(Some("changed")));
     assert_eq!(test_status(&second).tools, None);
@@ -77,7 +77,7 @@ async fn a_call_starts_the_server_and_idle_stops_it() {
     let second_pid = call(&hub, 4, "pid", json!({})).await;
     assert_ne!(second_pid, first_pid);
     let status = test_status(&hub);
-    assert!(status.running && status.starts == 2 && status.tools == Some(2));
+    assert!(status.running && status.starts == 2 && status.tools == Some(3));
     hub.set_servers(Map::new());
     assert!(hub.status().is_empty());
 }
@@ -101,18 +101,18 @@ async fn two_callers_share_one_process() {
 async fn errors_are_json_rpc_errors() {
     let cache = tempfile::tempdir().unwrap();
     let hub = hub(cache.path());
-    let unknown = hub.handle("nope", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await.unwrap();
+    let unknown = hub.handle_for("nope", "", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await.unwrap();
     assert_eq!(unknown["error"]["code"], -32000);
-    let remote = hub.handle("remote", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await.unwrap();
+    let remote = hub.handle_for("remote", "", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await.unwrap();
     assert!(remote["error"]["message"].as_str().unwrap().contains("directly"));
     assert_eq!(hub.status()[1].kind, "http");
-    let refused = hub.handle("test", json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": { "name": "x" } })).await.unwrap();
+    let refused = hub.handle_for("test", "", json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": { "name": "x" } })).await.unwrap();
     assert_eq!(refused["error"]["code"], -32601);
 
     let mut broken = Map::new();
     broken.insert("test".into(), json!({ "command": "moonwake-dock-no-such-program" }));
     hub.set_servers(broken);
-    let failed = hub.handle("test", json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "pid" } })).await.unwrap();
+    let failed = hub.handle_for("test", "", json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "pid" } })).await.unwrap();
     assert!(failed["error"]["message"].as_str().unwrap().contains("could not be started"));
 }
 
@@ -133,7 +133,7 @@ async fn per_session_servers_run_one_process_per_session() {
     assert_ne!(a, b);
     assert_eq!((pid("a").await, pid("b").await), (a.clone(), b.clone()));
     let own = || hub.status().into_iter().find(|status| status.name == "own").unwrap();
-    assert_eq!((own().processes, own().starts, own().tools), (2, 2, Some(2)));
+    assert_eq!((own().processes, own().starts, own().tools), (2, 2, Some(3)));
     let shared = (text(&call_for(&hub, "test", "a", json!({ "name": "pid" })).await), text(&call_for(&hub, "test", "b", json!({ "name": "pid" })).await));
     assert_eq!(shared.0, shared.1);
 
@@ -154,8 +154,9 @@ async fn progress_changes_and_cancel_pass_through() {
     assert_eq!(text(&done), "x");
     assert_eq!(a.recv().await.unwrap()["params"], json!({ "progressToken": "tok", "progress": 1 }));
     assert!(b.try_recv().is_err());
+    assert_eq!(test_status(&hub).streams, 2);
 
-    assert_eq!(test_status(&hub).tools, Some(2));
+    assert_eq!(test_status(&hub).tools, Some(3));
     call_for(&hub, "test", "b", json!({ "name": "change" })).await;
     assert_eq!(a.recv().await.unwrap()["method"], "notifications/tools/list_changed");
     assert_eq!(b.recv().await.unwrap()["method"], "notifications/tools/list_changed");

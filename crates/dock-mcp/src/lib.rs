@@ -33,6 +33,7 @@ pub struct ServerStatus {
     pub kind: &'static str,
     pub running: bool,
     pub processes: usize,
+    pub streams: usize,
     pub last_used_ms: Option<u64>,
     pub tools: Option<usize>,
     pub starts: u32,
@@ -369,10 +370,6 @@ impl Hub {
         self.servers.lock().unwrap().get(name).cloned()
     }
 
-    pub async fn handle(&self, server: &str, request: Value) -> Option<Value> {
-        self.handle_for(server, "", request).await
-    }
-
     pub async fn handle_for(&self, server: &str, session: &str, request: Value) -> Option<Value> {
         let found = self.server(server);
         let method = request["method"].as_str().unwrap_or("");
@@ -413,6 +410,7 @@ impl Hub {
                     kind: if server.definition.get("command").is_some() { "stdio" } else { "http" },
                     running: processes > 0,
                     processes,
+                    streams: server.listeners.lock().unwrap().iter().filter(|(_, stream)| !stream.is_closed()).count(),
                     last_used_ms: server.last_used.lock().unwrap().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map(|at| at.as_millis() as u64),
                     tools: server.cached("tools/list").and_then(|list| list["tools"].as_array().map(Vec::len)),
                     starts: server.starts.load(Ordering::Relaxed),

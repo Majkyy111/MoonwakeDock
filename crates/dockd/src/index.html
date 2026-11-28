@@ -28,7 +28,7 @@
     radial-gradient(40vmax 30vmax at 94% 80%, rgba(236,143,177,.2), transparent 70%),
     linear-gradient(180deg, #09090b 0%, #1a1b21 37%, #4e515c 51.6%, #121317 52.4%, #09090b 100%); }
   html[data-backdrop=image] body::before { background: linear-gradient(rgba(0,0,0,.45), rgba(0,0,0,.45)), var(--backdrop-image) center / cover; }
-  body { display: grid; grid-template: "side main" 1fr "status status" auto / 256px 1fr; gap: var(--gap); padding: var(--gap); }
+  body { background: none; display: grid; grid-template: "side main" 1fr "status status" auto / 256px 1fr; gap: var(--gap); padding: var(--gap); }
   .glass { background: var(--glass); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge); border-radius: var(--panel); }
   button, select, input, textarea { font: inherit; color: var(--text); }
   button { background: var(--fill); border: 0; border-radius: 999px; padding: 4px 12px; cursor: pointer; box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px var(--line); transition: background var(--fast), color var(--fast), transform var(--fast), box-shadow var(--fast); }
@@ -624,7 +624,7 @@ document.addEventListener("keydown", (event) => {
   chrome();
 });
 
-guard(async () => { tools = await api("/v1/launch-options"); await refresh(); layout(); await mail(); })();
+guard(async () => { tools = (await api("/v1/launch-options")).sort((a, b) => (b.agentId === "claude") - (a.agentId === "claude")); await refresh(); layout(); await mail(); })();
 setInterval(refresh, 2000);
 setInterval(mail, 4000);
 </script>
