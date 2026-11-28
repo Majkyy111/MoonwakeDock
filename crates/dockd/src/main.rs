@@ -1,15 +1,20 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Query, Request, State,
     },
-    http::{header::AUTHORIZATION, StatusCode},
+    http::{
+        header::{AUTHORIZATION, CONTENT_TYPE},
+        StatusCode,
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Extension, Json, Router,
 };
-use dock_agents::{detect_tools, prepare_launch, read_usage, record_turn, usage_hook, LaunchInput, Tool, TURN_HOOK_ARG, USAGE_HOOK_ARG};
+use dock_agents::{detect_tools, prepare_launch, read_turn, read_usage, record_turn, usage_hook, LaunchInput, Tool, Usage, TURN_HOOK_ARG, USAGE_HOOK_ARG};
 use dock_term::{keys_to_bytes, needs_user, read_history_tail, Terminal};
 
 mod delivery;
@@ -25,13 +30,20 @@ use std::{
 
 const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
+const STALE_TURN_SECONDS: f64 = 30.0;
 const DEFAULT_WAIT_SECONDS: u64 = 120;
 const SYSTEM_PROMPT_LIMIT: usize = 24_000;
 const HISTORY_CAP_BYTES: u64 = 4 << 20;
 const ATTACH_HISTORY_BYTES: usize = 256 << 10;
 const FIRST_NAMES: [&str; 16] = ["Avery", "Caleb", "Elias", "Ivy", "Leo", "Maya", "Nora", "Owen", "Ruby", "Theo", "Vera", "Zoe", "Felix", "Lily", "Finn", "Aria"];
 const LAST_NAMES: [&str; 16] = ["Hayes", "Taylor", "Morris", "Harris", "Miller", "Hill", "Clark", "Walker", "Lane", "Baker", "James", "Young", "Gray", "Foster", "Kelly", "Bennett"];
-const ENDPOINTS: [&str; 17] = [
+const ENDPOINTS: [&str; 23] = [
+    "GET /v1/accounts, POST /v1/accounts {name, agentId: claude|codex, profileDir}",
+    "GET /v1/skills, POST /v1/skills [skill folders]",
+    "GET /v1/mcp, POST /v1/mcp {name: server definition} (owner sees definitions, sessions see names)",
+    "GET /v1/usage",
+    "GET /v1/attention",
+    "GET /v1/state",
     "POST /v1/prompt {toSessionId?, text, mode?: now|when-idle|inbox, sendAt?: unix seconds}",
     "GET /v1/prompts (what you sent, with states)",
     "POST /v1/messages {toSessionId, text, mode?}",
@@ -42,7 +54,7 @@ const ENDPOINTS: [&str; 17] = [
     "GET /v1/launch-options",
     "GET /v1/workspaces",
     "POST /v1/workspaces {name, folder}",
-    "POST /v1/sessions {agentId, workspaceId?, name?, task?, model?, systemPrompt?, systemPromptFile?}",
+    "POST /v1/sessions {agentId, workspaceId?, accountId?, name?, task?, model?, systemPrompt?, systemPromptFile?}",
     "POST /v1/sessions/delete {sessionId}",
     "GET /v1/terminals?lines=8",
     "GET /v1/terminal?id=ID&lines=N (no id: your own)",
@@ -72,12 +84,34 @@ struct SessionRecord {
     ended_at: Option<u64>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    system_prompt: Option<String>,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    transcript: Option<PathBuf>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Account {
+    id: String,
+    name: String,
+    agent_id: String,
+    profile_dir: PathBuf,
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Stored {
     workspaces: Vec<Workspace>,
     sessions: Vec<SessionRecord>,
+    #[serde(default)]
+    accounts: Vec<Account>,
+    #[serde(default)]
+    skill_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    mcp_servers: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone)]
@@ -119,12 +153,9 @@ fn human_name(id: &str) -> String {
 }
 
 impl App {
-    fn open(admin_token: &str, api_url: &str, data_dir: &Path) -> io::Result<Self> {
+    fn open(admin_token: &str, api_url: &str, data_dir: &Path, resume: bool) -> io::Result<Self> {
         fs::create_dir_all(data_dir.join("terminals"))?;
-        let mut stored: Stored = fs::read(data_dir.join("state.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        for session in stored.sessions.iter_mut().filter(|session| session.ended_at.is_none()) {
-            session.ended_at = Some(now());
-        }
+        let stored: Stored = fs::read(data_dir.join("state.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let app = Self {
             admin_token: admin_token.into(),
             api_url: api_url.into(),
@@ -134,8 +165,63 @@ impl App {
             terminals: Arc::default(),
             queue: Arc::new(Mutex::new(fs::read(data_dir.join("queue.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())),
         };
-        app.save(&app.stored.lock().unwrap())?;
+        let open: Vec<SessionRecord> = app.stored.lock().unwrap().sessions.iter().filter(|session| session.ended_at.is_none()).cloned().collect();
+        let lost: Vec<String> = open.iter().filter(|record| !resume || app.launch(record, true).is_err()).map(|record| record.id.clone()).collect();
+        let mut stored = app.stored.lock().unwrap();
+        for session in stored.sessions.iter_mut().filter(|session| lost.contains(&session.id)) {
+            session.ended_at = Some(now());
+        }
+        app.save(&stored)?;
+        drop(stored);
         Ok(app)
+    }
+
+    fn launch(&self, record: &SessionRecord, resume: bool) -> Result<(), Failure> {
+        let tool = self.tools.iter().find(|tool| tool.id == record.agent_id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, format!("{} is not installed on this machine", record.agent_id)))?;
+        let input = {
+            let stored = self.stored.lock().unwrap();
+            let workspace = stored.workspaces.iter().find(|workspace| workspace.id == record.workspace_id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "that workspace is gone"))?;
+            let account = record.account_id.as_ref().map(|id| stored.accounts.iter().find(|account| account.id == *id && account.agent_id == record.agent_id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "no such account for this tool"))).transpose()?;
+            let claude = record.agent_id == "claude";
+            LaunchInput {
+                agent_id: record.agent_id.clone(),
+                program: tool.program.clone(),
+                session_id: record.id.clone(),
+                session_name: record.name.clone(),
+                workspace_id: workspace.id.clone(),
+                workspace_name: workspace.name.clone(),
+                workspace_folder: workspace.folder.clone(),
+                working_folder: record.working_folder.clone(),
+                resume: record.transcript.as_ref().filter(|file| resume && file.is_file()).and_then(|file| Some(file.file_stem()?.to_str()?.to_owned())),
+                profile_dir: account.map(|account| account.profile_dir.clone()),
+                model: record.model.clone(),
+                system_prompt: record.system_prompt.clone(),
+                skill_dirs: if claude { stored.skill_dirs.clone() } else { Vec::new() },
+                mcp_servers: if claude { stored.mcp_servers.clone() } else { serde_json::Map::new() },
+                data_dir: self.data_dir.to_path_buf(),
+                api_url: self.api_url.to_string(),
+                api_token: record.token.clone(),
+                cols: 120,
+                rows: 40,
+            }
+        };
+        let _ = fs::remove_file(self.turn_file(&record.id));
+        let spec = prepare_launch(&input).map_err(|error| failure(StatusCode::BAD_REQUEST, error))?;
+        let terminal = Terminal::spawn_recording(spec, &self.history_file(&record.id), HISTORY_CAP_BYTES).map_err(broken)?;
+        self.terminals.lock().unwrap().insert(record.id.clone(), Arc::new(terminal));
+        Ok(())
+    }
+
+    fn turn_file(&self, id: &str) -> PathBuf {
+        self.data_dir.join("turns").join(format!("{id}.json"))
+    }
+
+    fn turn_working(&self, id: &str, idle: f64) -> Option<bool> {
+        read_turn(&self.turn_file(id)).map(|turn| turn.working).filter(|working| !working || idle < STALE_TURN_SECONDS)
+    }
+
+    fn usage(&self, id: &str) -> Option<Usage> {
+        read_usage(&self.data_dir.join("usage").join(format!("{id}.json")))
     }
 
     fn history_file(&self, id: &str) -> PathBuf {
@@ -172,38 +258,52 @@ impl App {
         let terminal = self.terminals.lock().unwrap().get(&session.id).cloned();
         let running = terminal.as_ref().filter(|terminal| terminal.exit_code().is_none());
         let idle = running.map(|terminal| terminal.seconds_since_output());
+        let working = idle.is_some_and(|idle| self.turn_working(&session.id, idle).unwrap_or(idle < BUSY_SECONDS));
+        let usage = self.usage(&session.id);
         json!({
             "app": APP_NAME,
             "sessionId": session.id,
             "name": session.name,
             "agentId": session.agent_id,
-            "model": session.model,
+            "model": usage.as_ref().and_then(|usage| usage.model.clone()).or_else(|| session.model.clone()),
+            "accountId": session.account_id,
+            "accountName": stored.accounts.iter().find(|account| Some(&account.id) == session.account_id.as_ref()).map(|account| &account.name),
             "workspaceId": session.workspace_id,
             "workspaceName": workspace.map(|workspace| &workspace.name),
             "workspaceFolder": workspace.map(|workspace| &workspace.folder),
             "workingFolder": session.working_folder,
             "live": running.is_some(),
-            "status": if idle.is_some_and(|idle| idle < BUSY_SECONDS) { "working" } else { "waiting" },
+            "status": if working { "working" } else { "waiting" },
             "secondsSinceOutput": idle,
             "needsUser": running.is_some_and(|terminal| needs_user(&terminal.screen_text())),
             "conversationTitle": running.and_then(|terminal| terminal.title()),
             "createdAt": session.created_at,
             "endedAt": session.ended_at,
-            "usage": read_usage(&self.data_dir.join("usage").join(format!("{}.json", session.id))),
+            "usage": usage,
         })
     }
 
-    fn mark_ended(&self) {
-        let ended: Vec<String> = self.terminals.lock().unwrap().iter().filter(|(_, terminal)| terminal.exit_code().is_some()).map(|(id, _)| id.clone()).collect();
-        if ended.is_empty() {
-            return;
-        }
+    fn upkeep(&self) {
+        let terminals: Vec<(String, bool)> = self.terminals.lock().unwrap().iter().map(|(id, terminal)| (id.clone(), terminal.exit_code().is_some())).collect();
         let mut stored = self.stored.lock().unwrap();
-        for session in stored.sessions.iter_mut().filter(|session| ended.contains(&session.id) && session.ended_at.is_none()) {
-            session.ended_at = Some(now());
+        let mut changed = false;
+        for session in stored.sessions.iter_mut() {
+            let Some((_, ended)) = terminals.iter().find(|(id, _)| *id == session.id) else { continue };
+            if *ended && session.ended_at.is_none() {
+                session.ended_at = Some(now());
+                changed = true;
+            }
+            let transcript = self.usage(&session.id).and_then(|usage| usage.transcript).map(PathBuf::from);
+            if transcript.is_some() && transcript != session.transcript {
+                session.transcript = transcript;
+                changed = true;
+            }
         }
-        let _ = self.save(&stored);
-        self.terminals.lock().unwrap().retain(|id, _| !ended.contains(id));
+        if changed {
+            let _ = self.save(&stored);
+        }
+        drop(stored);
+        self.terminals.lock().unwrap().retain(|id, _| !terminals.contains(&(id.clone(), true)));
     }
 }
 
@@ -268,6 +368,85 @@ async fn create_workspace(State(app): State<App>, Json(input): Json<NewWorkspace
     Ok(Json(json!(workspace)))
 }
 
+async fn accounts(State(app): State<App>) -> Json<Value> {
+    Json(json!(app.stored.lock().unwrap().accounts))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewAccount {
+    name: String,
+    agent_id: String,
+    profile_dir: PathBuf,
+}
+
+async fn create_account(State(app): State<App>, Json(input): Json<NewAccount>) -> Reply {
+    if !["claude", "codex"].contains(&input.agent_id.as_str()) {
+        return Err(failure(StatusCode::BAD_REQUEST, "accounts exist for claude and codex"));
+    }
+    fs::create_dir_all(&input.profile_dir).map_err(|error| failure(StatusCode::BAD_REQUEST, error))?;
+    let account = Account { id: new_id(), name: input.name, agent_id: input.agent_id, profile_dir: input.profile_dir };
+    let mut stored = app.stored.lock().unwrap();
+    stored.accounts.push(account.clone());
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(json!(account)))
+}
+
+async fn skills(State(app): State<App>) -> Json<Value> {
+    Json(json!(app.stored.lock().unwrap().skill_dirs))
+}
+
+async fn set_skills(State(app): State<App>, Json(dirs): Json<Vec<PathBuf>>) -> Reply {
+    if let Some(bad) = dirs.iter().find(|dir| !dir.join("SKILL.md").is_file()) {
+        return Err(failure(StatusCode::BAD_REQUEST, format!("{} has no SKILL.md", bad.display())));
+    }
+    let mut stored = app.stored.lock().unwrap();
+    stored.skill_dirs = dirs;
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(json!(stored.skill_dirs)))
+}
+
+async fn mcp(State(app): State<App>, Extension(caller): Extension<Caller>) -> Reply {
+    if caller.0.is_some() {
+        return Ok(Json(json!(app.stored.lock().unwrap().mcp_servers.keys().collect::<Vec<_>>())));
+    }
+    Ok(Json(json!(app.stored.lock().unwrap().mcp_servers)))
+}
+
+async fn set_mcp(State(app): State<App>, Json(servers): Json<serde_json::Map<String, Value>>) -> Reply {
+    let mut stored = app.stored.lock().unwrap();
+    stored.mcp_servers = servers;
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(json!(stored.mcp_servers.keys().collect::<Vec<_>>())))
+}
+
+async fn usage(State(app): State<App>) -> Json<Value> {
+    let stored = app.stored.lock().unwrap();
+    let sessions: Vec<Value> = stored
+        .sessions
+        .iter()
+        .filter(|session| session.ended_at.is_none())
+        .filter_map(|session| Some(json!({ "sessionId": session.id, "name": session.name, "accountId": session.account_id, "usage": app.usage(&session.id)? })))
+        .collect();
+    Json(json!({ "sessions": sessions }))
+}
+
+async fn attention(State(app): State<App>) -> Json<Value> {
+    let stored = app.stored.lock().unwrap();
+    Json(stored.sessions.iter().map(|session| app.describe(session, &stored)).filter(|session| session["live"] == true && (session["needsUser"] == true || session["status"] == "waiting")).collect())
+}
+
+async fn state(State(app): State<App>) -> Json<Value> {
+    let stored = app.stored.lock().unwrap();
+    Json(json!({
+        "workspaces": stored.workspaces,
+        "accounts": stored.accounts,
+        "skillDirs": stored.skill_dirs,
+        "mcpServers": stored.mcp_servers.keys().collect::<Vec<_>>(),
+        "sessions": stored.sessions.iter().map(|session| app.describe(session, &stored)).collect::<Vec<_>>(),
+    }))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NewSession {
@@ -278,6 +457,7 @@ struct NewSession {
     model: Option<String>,
     system_prompt: Option<String>,
     system_prompt_file: Option<PathBuf>,
+    account_id: Option<String>,
 }
 
 fn extra_prompt(text: Option<String>, file: Option<PathBuf>) -> Result<Option<String>, Failure> {
@@ -292,7 +472,6 @@ fn extra_prompt(text: Option<String>, file: Option<PathBuf>) -> Result<Option<St
 async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -> Reply {
     let model = input.model.map(|model| model.trim().to_owned()).filter(|model| !model.is_empty());
     let system_prompt = extra_prompt(input.system_prompt, input.system_prompt_file)?;
-    let tool = app.tools.iter().find(|tool| tool.id == input.agent_id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, format!("{} is not installed on this machine", input.agent_id)))?;
     let workspace = {
         let stored = app.stored.lock().unwrap();
         let found = match &input.workspace_id {
@@ -305,41 +484,21 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
     let record = SessionRecord {
         name: input.name.unwrap_or_else(|| human_name(&id)),
         agent_id: input.agent_id,
-        workspace_id: workspace.id.clone(),
-        working_folder: workspace.folder.clone(),
+        workspace_id: workspace.id,
+        working_folder: workspace.folder,
         token: new_id(),
         created_at: now(),
         ended_at: None,
-        model: model.clone(),
-        id,
-    };
-    let spec = prepare_launch(&LaunchInput {
-        agent_id: record.agent_id.clone(),
-        program: tool.program.clone(),
-        session_id: record.id.clone(),
-        session_name: record.name.clone(),
-        workspace_id: workspace.id,
-        workspace_name: workspace.name,
-        workspace_folder: workspace.folder,
-        resume: None,
-        profile_dir: None,
         model,
         system_prompt,
-        skill_dirs: Vec::new(),
-        mcp_servers: serde_json::Map::new(),
-        working_folder: record.working_folder.clone(),
-        data_dir: app.data_dir.to_path_buf(),
-        api_url: app.api_url.to_string(),
-        api_token: record.token.clone(),
-        cols: 120,
-        rows: 40,
-    })
-    .map_err(|error| failure(StatusCode::BAD_REQUEST, error))?;
-    let terminal = Terminal::spawn_recording(spec, &app.history_file(&record.id), HISTORY_CAP_BYTES).map_err(broken)?;
+        account_id: input.account_id,
+        transcript: None,
+        id,
+    };
+    app.launch(&record, false)?;
     if let Some(task) = &input.task {
-        terminal.write(format!("{task}\r").as_bytes()).map_err(broken)?;
+        app.terminal(&record.id)?.write(format!("{task}\r").as_bytes()).map_err(broken)?;
     }
-    app.terminals.lock().unwrap().insert(record.id.clone(), Arc::new(terminal));
     let mut stored = app.stored.lock().unwrap();
     stored.sessions.push(record.clone());
     app.save(&stored).map_err(broken)?;
@@ -477,11 +636,20 @@ fn router(app: App) -> Router {
         .route("/v1/terminal/wait", get(terminal_wait))
         .route("/v1/terminal/input", post(terminal_input))
         .route("/v1/terminal/ws", get(terminal_ws))
+        .route("/v1/accounts", get(accounts).post(create_account))
+        .route("/v1/skills", get(skills).post(set_skills))
+        .route("/v1/mcp", get(mcp).post(set_mcp))
+        .route("/v1/usage", get(usage))
+        .route("/v1/attention", get(attention))
+        .route("/v1/state", get(state))
         .route("/v1/prompt", post(delivery::prompt))
         .route("/v1/prompts", get(delivery::sent))
         .route("/v1/messages", get(delivery::inbox).post(delivery::message))
         .layer(middleware::from_fn_with_state(app.clone(), authorize))
         .route("/", get(|| async { axum::response::Html(include_str!("index.html")) }))
+        .route("/assets/xterm.js", get(|| async { ([(CONTENT_TYPE, "text/javascript")], include_str!("vendor/xterm.min.js")) }))
+        .route("/assets/addon-fit.js", get(|| async { ([(CONTENT_TYPE, "text/javascript")], include_str!("vendor/addon-fit.min.js")) }))
+        .route("/assets/xterm.css", get(|| async { ([(CONTENT_TYPE, "text/css")], include_str!("vendor/xterm.min.css")) }))
         .with_state(app)
 }
 
@@ -508,23 +676,74 @@ fn main() {
         }
         _ => {}
     }
-    serve();
+    let address = env::var("DOCKD_ADDR").unwrap_or_else(|_| "127.0.0.1:8870".into());
+    let data_dir = env::var_os("DOCKD_DATA").map_or_else(|| data_home().join(APP_NAME), PathBuf::from);
+    fs::create_dir_all(&data_dir).expect("the data folder");
+    let token = owner_token(&data_dir).expect("the owner token");
+    let headless = cfg!(not(windows)) || args.iter().any(|arg| arg == "--headless");
+    match std::net::TcpListener::bind(&address) {
+        Ok(listener) => {
+            let server = {
+                let (token, address, data_dir) = (token.clone(), address.clone(), data_dir.clone());
+                move || serve(listener, &token, &address, &data_dir)
+            };
+            if headless {
+                return server();
+            }
+            std::thread::spawn(server);
+        }
+        Err(error) if headless => panic!("the dockd address is taken: {error}"),
+        Err(_) => {}
+    }
+    #[cfg(windows)]
+    window(&format!("http://{address}/?token={token}"), &data_dir.join("webview"));
+}
+
+fn owner_token(data_dir: &Path) -> io::Result<String> {
+    if let Ok(token) = env::var("DOCKD_TOKEN") {
+        return Ok(token);
+    }
+    let file = data_dir.join("token.txt");
+    if let Ok(token) = fs::read_to_string(&file) {
+        return Ok(token.trim().to_owned());
+    }
+    let token = new_id();
+    fs::write(file, &token)?;
+    Ok(token)
+}
+
+#[cfg(windows)]
+fn window(url: &str, profile: &Path) {
+    use tao::{
+        dpi::LogicalSize,
+        event::{Event, WindowEvent},
+        event_loop::{ControlFlow, EventLoop},
+        window::WindowBuilder,
+    };
+    let event_loop = EventLoop::new();
+    let window = WindowBuilder::new().with_title(APP_NAME).with_inner_size(LogicalSize::new(1400.0, 900.0)).build(&event_loop).expect("the window");
+    let mut context = wry::WebContext::new(Some(profile.to_path_buf()));
+    let _webview = wry::WebViewBuilder::new_with_web_context(&mut context).with_background_color((13, 14, 18, 255)).with_url(url).build(&window).expect("WebView2");
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+            *flow = ControlFlow::Exit;
+        }
+    });
 }
 
 #[tokio::main]
-async fn serve() {
-    let token = env::var("DOCKD_TOKEN").expect("set DOCKD_TOKEN to the owner's API token");
-    let address = env::var("DOCKD_ADDR").unwrap_or_else(|_| "127.0.0.1:8870".into());
-    let data_dir = env::var_os("DOCKD_DATA").map_or_else(|| data_home().join(APP_NAME), PathBuf::from);
-    let app = App::open(&token, &format!("http://{address}"), &data_dir).expect("the data folder");
-    let listener = tokio::net::TcpListener::bind(&address).await.expect("the dockd address is taken");
+async fn serve(listener: std::net::TcpListener, token: &str, address: &str, data_dir: &Path) {
+    let app = App::open(token, &format!("http://{address}"), data_dir, env::var_os("DOCKD_NO_RESUME").is_none()).expect("the data folder");
+    listener.set_nonblocking(true).expect("the listener");
+    let listener = tokio::net::TcpListener::from_std(listener).expect("the listener");
     println!("dockd listening on http://{address}, data in {}", data_dir.display());
     tokio::spawn({
         let app = app.clone();
         async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                app.mark_ended();
+                app.upkeep();
             }
         }
     });
@@ -559,15 +778,61 @@ mod tests {
         let mut screen = String::new();
         while started.elapsed() < Duration::from_secs(30) && screen.matches(wanted).count() < times {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            screen = call(app, "GET", path, token, Value::Null).await.1["screen"].as_str().unwrap_or("").to_owned();
+            screen = call(app, "GET", path, token, Value::Null).await.1["screen"].as_str().unwrap_or("").replace('\n', "");
         }
         screen
     }
 
     #[tokio::test]
+    async fn open_sessions_come_back_after_a_restart_and_settings_are_kept() {
+        let data = tempfile::tempdir().unwrap();
+        let app = App::open("owner", "http://127.0.0.1:1", data.path(), true).unwrap();
+        let (_, workspace) = call(&app, "POST", "/v1/workspaces", "owner", json!({ "name": "Space", "folder": data.path() })).await;
+        let (status, account) = call(&app, "POST", "/v1/accounts", "owner", json!({ "name": "Main", "agentId": "claude", "profileDir": data.path().join("profile") })).await;
+        assert_eq!(status, StatusCode::OK, "{account}");
+        assert_eq!(call(&app, "POST", "/v1/accounts", "owner", json!({ "name": "x", "agentId": "shell", "profileDir": data.path() })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&app, "POST", "/v1/sessions", "owner", json!({ "agentId": "shell", "accountId": account["id"] })).await.0, StatusCode::BAD_REQUEST);
+        let skill = data.path().join("my-skill");
+        fs::create_dir_all(&skill).unwrap();
+        assert_eq!(call(&app, "POST", "/v1/skills", "owner", json!([skill])).await.0, StatusCode::BAD_REQUEST);
+        fs::write(skill.join("SKILL.md"), "---\nname: my-skill\n---\n").unwrap();
+        assert_eq!(call(&app, "POST", "/v1/skills", "owner", json!([skill])).await.0, StatusCode::OK);
+        assert_eq!(call(&app, "POST", "/v1/mcp", "owner", json!({ "demo": { "type": "http", "url": "http://127.0.0.1:9/mcp", "headers": { "Authorization": "hidden" } } })).await.0, StatusCode::OK);
+
+        let (status, created) = call(&app, "POST", "/v1/sessions", "owner", json!({ "agentId": "shell", "workspaceId": workspace["id"], "name": "Stayer" })).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let id = created["sessionId"].as_str().unwrap().to_owned();
+        let token = app.record(&id).unwrap().token;
+        assert_eq!(call(&app, "GET", "/v1/mcp", &token, Value::Null).await.1, json!(["demo"]));
+        assert_eq!(call(&app, "GET", "/v1/mcp", "owner", Value::Null).await.1["demo"]["headers"]["Authorization"], "hidden");
+        let (_, waiting) = call(&app, "GET", &format!("/v1/terminal/wait?id={id}&timeout=20"), "owner", Value::Null).await;
+        assert_eq!(waiting["status"], "waiting");
+        assert_eq!(call(&app, "GET", "/v1/attention", "owner", Value::Null).await.1[0]["name"], "Stayer");
+        assert_eq!(call(&app, "GET", "/v1/usage", "owner", Value::Null).await.1["sessions"], json!([]));
+        let (_, whole) = call(&app, "GET", "/v1/state", "owner", Value::Null).await;
+        assert_eq!((whole["accounts"][0]["name"].as_str(), whole["mcpServers"][0].as_str(), whole["sessions"][0]["name"].as_str()), (Some("Main"), Some("demo"), Some("Stayer")));
+        assert!(!whole.to_string().contains(&token));
+
+        fs::create_dir_all(data.path().join("turns")).unwrap();
+        fs::write(app.turn_file(&id), "{\"working\":true,\"at\":1}").unwrap();
+        assert_eq!(app.turn_working(&id, 1.0), Some(true));
+        assert_eq!(app.turn_working(&id, STALE_TURN_SECONDS + 1.0), None);
+        fs::write(app.turn_file(&id), "{\"working\":false,\"at\":2}").unwrap();
+        assert_eq!(app.turn_working(&id, 999.0), Some(false));
+
+        app.terminal(&id).unwrap().kill();
+        let restarted = App::open("owner", "http://127.0.0.1:1", data.path(), true).unwrap();
+        let (_, back) = call(&restarted, "GET", "/v1/me", &token, Value::Null).await;
+        assert_eq!((back["name"].as_str(), back["live"].as_bool(), back["endedAt"].is_null()), (Some("Stayer"), Some(true), true));
+        assert!(!restarted.turn_file(&id).exists());
+        assert_eq!(call(&restarted, "GET", "/v1/skills", "owner", Value::Null).await.1, json!([skill]));
+        restarted.terminal(&id).unwrap().kill();
+    }
+
+    #[tokio::test]
     async fn a_session_is_launched_identified_driven_and_remembered() {
         let data = tempfile::tempdir().unwrap();
-        let app = App::open("owner", "http://127.0.0.1:1", data.path()).unwrap();
+        let app = App::open("owner", "http://127.0.0.1:1", data.path(), false).unwrap();
         assert_eq!(call(&app, "GET", "/v1/agents", "wrong", Value::Null).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(&app, "GET", "/v1/me", "owner", Value::Null).await.1["owner"], true);
         assert_eq!(call(&app, "GET", "/", "", Value::Null).await.0, StatusCode::OK);
@@ -619,7 +884,7 @@ mod tests {
         assert_eq!(call(&app, "GET", "/v1/messages", &token, Value::Null).await.1, json!([]));
         assert_eq!(call(&app, "POST", "/v1/prompt", "owner", json!({ "toSessionId": id, "text": "x", "mode": "sideways" })).await.0, StatusCode::BAD_REQUEST);
 
-        let reopened = App::open("owner", "http://127.0.0.1:1", data.path()).unwrap();
+        let reopened = App::open("owner", "http://127.0.0.1:1", data.path(), false).unwrap();
         let (_, remembered) = call(&reopened, "GET", "/v1/agents", "owner", Value::Null).await;
         assert_eq!(remembered[0]["name"], "Dock Tester");
         assert_eq!(remembered[0]["live"], false);

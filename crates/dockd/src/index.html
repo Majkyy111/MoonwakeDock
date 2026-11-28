@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MoonwakeDock</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+<link rel="stylesheet" href="/assets/xterm.css">
 <style>
   :root { --bg: #0d0e12; --panel: #15171d; --line: #262a33; --text: #e6e8ee; --dim: #8b91a1; --accent: #7aa2f7; --ok: #9ece6a; --busy: #e0af68; }
   * { box-sizing: border-box; }
@@ -33,6 +33,11 @@
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 18px; width: min(560px, 92vw); }
   dialog::backdrop { background: rgba(0, 0, 0, .55); }
   dialog h3 { margin: 0 0 12px; }
+  dialog select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; }
+  [hidden] { display: none !important; }
+  #title { display: flex; gap: 10px; align-items: center; white-space: nowrap; overflow: hidden; }
+  #title b { color: var(--text); }
+  #title .model { background: #232a3d; color: var(--accent); border: 1px solid #33405f; border-radius: 6px; padding: 1px 8px; font: 600 12px "Cascadia Mono", Consolas, monospace; }
   dialog label { display: grid; gap: 5px; margin-bottom: 12px; color: var(--dim); }
   dialog input:not([type=file]), dialog textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; resize: vertical; }
   dialog textarea { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; }
@@ -58,6 +63,9 @@
       <input id="model" list="models" placeholder="default" autocomplete="off">
       <datalist id="models"><option value="opus"><option value="sonnet"><option value="haiku"><option value="fable"></datalist>
     </label>
+    <label id="accountPart">Account
+      <select id="account"></select>
+    </label>
     <div id="promptPart">
       <label>Extra system prompt
         <textarea id="extra" rows="8" placeholder="Added after the session briefing line"></textarea>
@@ -70,8 +78,8 @@
     </menu>
   </form>
 </dialog>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+<script src="/assets/xterm.js"></script>
+<script src="/assets/addon-fit.js"></script>
 <script>
 const KILL_LINE = "\x05\x15";
 let token = new URLSearchParams(location.search).get("token") || localStorage.getItem("dockToken") || prompt("MoonwakeDock token");
@@ -138,12 +146,20 @@ async function refresh() {
     row.innerHTML = `<span class="dot ${session.status}"></span><span></span><button class="close" title="Close session">×</button>`;
     row.children[1].textContent = session.name;
     const detail = document.createElement("small");
-    detail.textContent = `${session.agentId} · ${session.needsUser ? "needs you" : session.status}`;
+    detail.textContent = `${session.model || session.agentId} · ${session.needsUser ? "needs you" : session.status}`;
     row.children[1].append(detail);
     row.onclick = () => open(session);
     row.children[2].onclick = async (event) => { event.stopPropagation(); await api("/v1/sessions/delete", { sessionId: session.sessionId }); if (active === session.sessionId) location.reload(); else refresh(); };
     list.append(row);
-    if (session.sessionId === active) document.getElementById("title").textContent = `${session.name} · ${session.workspaceName} · ${session.workingFolder}`;
+    if (session.sessionId === active) {
+      const context = session.usage?.context?.used_percentage;
+      const facts = [session.accountName, session.workspaceName, session.workingFolder, context != null && `context ${Math.round(context)}%`].filter(Boolean);
+      const title = document.getElementById("title");
+      title.innerHTML = `<b></b><span class="model"></span><span></span>`;
+      title.children[0].textContent = session.name;
+      title.children[1].textContent = session.model || session.agentId;
+      title.children[2].textContent = facts.join(" · ");
+    }
   }
 }
 
@@ -165,8 +181,13 @@ async function start(options) {
 
 const dialog = document.getElementById("launch");
 const model = document.getElementById("model"), extra = document.getElementById("extra");
-function configure(tool) {
+async function configure(tool) {
   const saved = JSON.parse(localStorage.getItem("dockLaunch:" + tool.agentId) || "{}");
+  const accounts = (await api("/v1/accounts")).filter((one) => one.agentId === tool.agentId);
+  const account = document.getElementById("account");
+  account.replaceChildren(new Option("default login", ""), ...accounts.map((one) => new Option(one.name, one.id)));
+  account.value = accounts.some((one) => one.id === saved.accountId) ? saved.accountId : "";
+  document.getElementById("accountPart").hidden = !accounts.length;
   document.getElementById("launchTitle").textContent = `New ${tool.name}`;
   model.value = saved.model || "";
   extra.value = saved.systemPrompt || "";
@@ -174,7 +195,7 @@ function configure(tool) {
   dialog.returnValue = "";
   dialog.onclose = () => {
     if (dialog.returnValue !== "start") return;
-    const chosen = { model: model.value.trim(), systemPrompt: tool.agentId === "claude" ? extra.value : "" };
+    const chosen = { model: model.value.trim(), systemPrompt: tool.agentId === "claude" ? extra.value : "", accountId: account.value || undefined };
     localStorage.setItem("dockLaunch:" + tool.agentId, JSON.stringify(chosen));
     start({ agentId: tool.agentId, ...chosen });
   };

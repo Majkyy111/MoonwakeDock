@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/dock-term", "crates/dock-agents", "crates/dock-queue", "crates/dockd"]
+members = ["crates/dock-term", "crates/dock-agents", "crates/dock-queue", "crates/dock-mcp", "crates/dockd"]
 
 [workspace.package]
 edition = "2021"

@@ -4,10 +4,11 @@ use dock_queue::{Action, Kind, Mode, NewDelivery, Sender, TargetState};
 use dock_term::needs_user;
 use serde::Deserialize;
 use serde_json::json;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const OWNER: &str = "owner";
 const TICK: Duration = Duration::from_millis(250);
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 const BEFORE_ENTER: Duration = Duration::from_millis(150);
 const AFTER_INTERRUPT: Duration = Duration::from_millis(400);
 
@@ -73,16 +74,24 @@ pub async fn sent(State(app): State<App>, Extension(caller): Extension<Caller>) 
 }
 
 pub async fn run(app: App) {
+    let mut pruned = Instant::now();
     loop {
         tokio::time::sleep(TICK).await;
+        if pruned.elapsed() > PRUNE_EVERY {
+            pruned = Instant::now();
+            if app.queue.lock().unwrap().prune(clock()) > 0 {
+                let _ = app.save_queue();
+            }
+        }
         let terminals: Vec<_> = app.terminals.lock().unwrap().iter().map(|(id, terminal)| (id.clone(), terminal.clone())).collect();
         for (id, terminal) in terminals {
+            let idle = terminal.seconds_since_output();
             let target = TargetState {
+                turn_working: app.turn_working(&id, idle),
                 session_id: id,
                 live: terminal.exit_code().is_none(),
-                seconds_since_output: terminal.seconds_since_output(),
+                seconds_since_output: idle,
                 needs_user: needs_user(&terminal.screen_text()),
-                turn_working: None,
             };
             let actions = app.queue.lock().unwrap().due(clock(), &target);
             for action in actions {
