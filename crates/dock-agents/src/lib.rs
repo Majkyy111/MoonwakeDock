@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
     thread,
@@ -14,6 +14,7 @@ use std::{
 
 const STATUS_OUTPUT_CAP: u64 = 64000;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
+const CODEX_TAIL: i64 = 1 << 20;
 
 const APP_NAME: &str = "Agent Harbor";
 pub const USAGE_HOOK_ARG: &str = "usage-hook";
@@ -144,10 +145,11 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
     let usage_file = usage_dir.join(format!("{}.json", input.session_id));
     let turns_dir = input.data_dir.join("turns");
     let turn_file = turns_dir.join(format!("{}.json", input.session_id));
-    if input.system_prompt.is_some() && input.agent_id != "claude" {
-        return Err(io::Error::new(ErrorKind::Unsupported, "only claude takes an extra system prompt"));
+    if input.system_prompt.is_some() && input.agent_id == "shell" {
+        return Err(io::Error::new(ErrorKind::Unsupported, "a plain terminal takes no system prompt"));
     }
     let model = input.model.iter().flat_map(|model| ["--model".to_string(), model.clone()]);
+    let instructions = [Some(intro(input, &readme)), input.system_prompt.clone()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     let args: Vec<String> = match input.agent_id.as_str() {
         "shell" => Vec::new(),
         "claude" => {
@@ -156,7 +158,7 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
                 "--add-dir".into(),
                 briefing_arg,
                 "--append-system-prompt".into(),
-                [Some(intro(input, &readme)), input.system_prompt.clone()].into_iter().flatten().collect::<Vec<_>>().join("\n\n"),
+                instructions,
                 "--settings".into(),
                 claude_settings()?,
             ];
@@ -174,20 +176,33 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
             args.extend(input.resume.iter().flat_map(|id| ["--resume".to_string(), id.clone()]));
             args
         }
-        "codex" => input
-            .resume
-            .iter()
-            .flat_map(|id| ["resume".to_string(), id.clone()])
-            .chain(["--dangerously-bypass-approvals-and-sandbox".into(), "--add-dir".into(), briefing_arg])
-            .chain(model)
-            .collect(),
+        "codex" => {
+            let thread = |id: &String| if id.starts_with("rollout-") { id[id.len().saturating_sub(36)..].to_owned() } else { id.clone() };
+            let mut config = vec![("developer_instructions".to_string(), json!(instructions)), ("shell_environment_policy.inherit".to_string(), json!("all")), ("shell_environment_policy.ignore_default_excludes".to_string(), json!(true))];
+            config.extend(turn_hooks(true)?.as_object().into_iter().flatten().map(|(event, hooks)| (format!("hooks.{event}"), hooks.clone())));
+            for (name, server) in &input.mcp_servers {
+                if !name.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_".contains(letter)) {
+                    return Err(io::Error::new(ErrorKind::InvalidInput, format!("codex cannot take an MCP server named {name}")));
+                }
+                config.push((format!("mcp_servers.{name}"), codex_server(server, &input.api_token)));
+            }
+            input
+                .resume
+                .iter()
+                .flat_map(|id| ["resume".to_string(), thread(id)])
+                .chain(["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--no-daemon", "--add-dir"].map(str::to_string))
+                .chain([briefing_arg])
+                .chain(model)
+                .chain(config.iter().flat_map(|(key, value)| ["-c".to_string(), format!("{key}={}", toml(value))]))
+                .collect()
+        }
         other => return Err(io::Error::new(ErrorKind::Unsupported, format!("no launch for agent {other}"))),
     };
     fs::create_dir_all(&briefing_dir)?;
     fs::create_dir_all(&usage_dir)?;
     fs::create_dir_all(&turns_dir)?;
     let notes = briefing_dir.join("NOTES.md");
-    fs::write(&readme, briefing(input, &notes))?;
+    fs::write(&readme, briefing(input, &notes) + &skills_section(input))?;
     if let Err(error) = fs::OpenOptions::new().write(true).create_new(true).open(&notes) {
         if error.kind() != ErrorKind::AlreadyExists {
             return Err(error);
@@ -282,14 +297,93 @@ fn skills_plugin(data_dir: &Path, skill_dirs: &[PathBuf]) -> io::Result<PathBuf>
     Ok(plugin)
 }
 
+fn own_exe() -> io::Result<String> {
+    Ok(std::env::current_exe()?.display().to_string().replace('\\', "/"))
+}
+
+fn turn_hooks(codex: bool) -> io::Result<Value> {
+    let exe = own_exe()?;
+    let hook = |kind: &str| {
+        let command = format!("\"{exe}\" {TURN_HOOK_ARG} {kind}");
+        let mut handler = json!({ "type": "command", "command": command });
+        if codex {
+            handler["commandWindows"] = json!(format!("& {command}"));
+        }
+        json!([{ "hooks": [handler] }])
+    };
+    Ok(json!({ "UserPromptSubmit": hook("start"), "Stop": hook("stop") }))
+}
+
 fn claude_settings() -> io::Result<String> {
-    let exe = std::env::current_exe()?.display().to_string().replace('\\', "/");
-    let turn_hook = |kind: &str| json!([{ "hooks": [{ "type": "command", "command": format!("\"{exe}\" {TURN_HOOK_ARG} {kind}") }] }]);
-    Ok(json!({
-        "statusLine": { "type": "command", "command": format!("\"{exe}\" {USAGE_HOOK_ARG}") },
-        "hooks": { "UserPromptSubmit": turn_hook("start"), "Stop": turn_hook("stop") }
-    })
-    .to_string())
+    Ok(json!({ "statusLine": { "type": "command", "command": format!("\"{}\" {USAGE_HOOK_ARG}", own_exe()?) }, "hooks": turn_hooks(false)? }).to_string())
+}
+
+fn toml(value: &Value) -> String {
+    match value {
+        Value::Object(map) => format!("{{{}}}", map.iter().map(|(key, value)| format!("{} = {}", json!(key), toml(value))).collect::<Vec<_>>().join(", ")),
+        Value::Array(items) => format!("[{}]", items.iter().map(toml).collect::<Vec<_>>().join(", ")),
+        other => other.to_string(),
+    }
+}
+
+fn codex_server(server: &Value, api_token: &str) -> Value {
+    let Some(url) = server.get("url") else {
+        return Value::Object(server.as_object().into_iter().flatten().filter(|(key, value)| *key != "type" && !value.is_null()).map(|(key, value)| (key.clone(), value.clone())).collect());
+    };
+    let mut headers = server["headers"].as_object().cloned().unwrap_or_default();
+    let mut entry = json!({ "url": url });
+    if headers.get("Authorization").and_then(Value::as_str) == Some(&format!("Bearer {api_token}")) {
+        headers.remove("Authorization");
+        entry["bearer_token_env_var"] = json!("HARBOR_API_TOKEN");
+    }
+    if !headers.is_empty() {
+        entry["http_headers"] = Value::Object(headers);
+    }
+    entry
+}
+
+pub fn turn_hook(kind: &str, payload: impl Read, env: impl Fn(&str) -> Option<String>) -> io::Result<()> {
+    if let Some(file) = env("HARBOR_TURN_FILE") {
+        record_turn(kind, Path::new(&file))?;
+    }
+    let data: Value = serde_json::from_reader(payload.take(1 << 20)).unwrap_or_default();
+    let rollout = data["transcript_path"].as_str().filter(|path| Path::new(path).file_name().is_some_and(|name| name.to_string_lossy().starts_with("rollout-")));
+    match (rollout, env("HARBOR_USAGE_FILE")) {
+        (Some(rollout), Some(file)) => record_codex_usage(Path::new(rollout), data["model"].as_str(), Path::new(&file)),
+        _ => Ok(()),
+    }
+}
+
+fn record_codex_usage(rollout: &Path, model: Option<&str>, usage_file: &Path) -> io::Result<()> {
+    let mut tail = Vec::new();
+    if let Ok(mut file) = fs::File::open(rollout) {
+        let _ = file.seek(SeekFrom::End(-CODEX_TAIL.min(file.metadata()?.len() as i64)));
+        file.read_to_end(&mut tail)?;
+    }
+    let counted = String::from_utf8_lossy(&tail)
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["payload"]["type"] == "token_count")
+        .map(|event| event["payload"].clone())
+        .unwrap_or_default();
+    let window = |minutes: u64| {
+        let window = ["primary", "secondary"].iter().map(|name| &counted["rate_limits"][name]).find(|window| window["window_minutes"] == minutes)?;
+        Some(RateWindow { used_percentage: window["used_percent"].as_f64()?, resets_at: window["resets_at"].as_i64()? })
+    };
+    let used_tokens = counted["info"]["last_token_usage"]["input_tokens"].as_u64();
+    let usage = Usage {
+        rate_limits: RateLimits { five_hour: window(300), seven_day: window(10080) },
+        context: counted["info"]["model_context_window"].as_u64().filter(|size| *size > 0).map(|context_window_size| ContextUsage {
+            used_percentage: used_tokens.map(|used| used as f64 * 100.0 / context_window_size as f64),
+            used_tokens,
+            context_window_size,
+        }),
+        transcript: Some(rollout.display().to_string()),
+        model: model.map(str::to_string),
+        observed_at: now_millis(),
+    };
+    write_atomic(usage_file, &serde_json::to_vec(&usage)?)
 }
 
 pub fn usage_hook(payload: impl Read, mut out: impl Write, env: impl Fn(&str) -> Option<String>) -> io::Result<()> {
@@ -410,6 +504,20 @@ fn intro(input: &LaunchInput, readme: &Path) -> String {
     )
 }
 
+fn skills_section(input: &LaunchInput) -> String {
+    if input.agent_id == "claude" || input.skill_dirs.is_empty() {
+        return String::new();
+    }
+    let line = |dir: &PathBuf| {
+        let file = dir.join("SKILL.md");
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        let description = text.lines().find_map(|line| line.strip_prefix("description:")).map_or("", |found| found.trim().trim_matches('"'));
+        format!("- {}: {description} ({})", dir.file_name().unwrap_or_default().to_string_lossy(), file.display())
+    };
+    let lines: Vec<String> = input.skill_dirs.iter().map(line).collect();
+    format!("\n## Skills\nRead a skill's SKILL.md only when the current task matches its description. Files next to SKILL.md belong to the skill.\n{}\n", lines.join("\n"))
+}
+
 fn briefing(input: &LaunchInput, notes: &Path) -> String {
     format!(
         "# {APP_NAME} session
@@ -502,10 +610,74 @@ mod tests {
         assert_eq!(spec.args[at + 1], "sonnet");
 
         chosen.agent_id = "codex".into();
-        assert_eq!(prepare_launch(&chosen).err().map(|error| error.kind()), Some(ErrorKind::Unsupported));
-        chosen.system_prompt = None;
         let spec = prepare_launch(&chosen).unwrap();
-        assert_eq!(spec.args[spec.args.len() - 2..], ["--model", "sonnet"]);
+        assert_eq!(spec.args[5..8], ["--model", "sonnet", "-c"]);
+        assert!(spec.args[8].starts_with("developer_instructions=\"Harbor session 1234-abcd.") && spec.args[8].ends_with("\\n\\nAnswer in Czech.\""));
+        chosen.agent_id = "shell".into();
+        assert_eq!(prepare_launch(&chosen).err().map(|error| error.kind()), Some(ErrorKind::Unsupported));
+    }
+
+    #[test]
+    fn codex_gets_hooks_mcp_servers_and_a_skills_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("my-skill");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: my-skill\ndescription: \"Use for tests.\"\n---\n").unwrap();
+        let mut codex = input("codex", dir.path(), PathBuf::from("codex"));
+        codex.skill_dirs = vec![skill.clone()];
+        codex.mcp_servers.insert("local".into(), json!({ "type": "stdio", "command": "C:\\tools\\srv.exe", "args": ["--x"], "env": { "A": "1" } }));
+        codex.mcp_servers.insert("hub".into(), json!({ "type": "http", "url": "http://127.0.0.1:1/mcp/hub", "headers": { "Authorization": "Bearer secret-token-xyz", "X-Extra": "1" } }));
+        let args = prepare_launch(&codex).unwrap().args;
+        assert!(!args.iter().any(|arg| arg.contains("secret-token-xyz")));
+        let exe = std::env::current_exe().unwrap().display().to_string().replace('\\', "/");
+        let stop = format!("hooks.Stop=[{{\"hooks\" = [{{\"command\" = \"\\\"{exe}\\\" turn-hook stop\", \"commandWindows\" = \"& \\\"{exe}\\\" turn-hook stop\", \"type\" = \"command\"}}]}}]");
+        let expected = [
+            stop.as_str(),
+            "mcp_servers.hub={\"bearer_token_env_var\" = \"HARBOR_API_TOKEN\", \"http_headers\" = {\"X-Extra\" = \"1\"}, \"url\" = \"http://127.0.0.1:1/mcp/hub\"}",
+            "mcp_servers.local={\"args\" = [\"--x\"], \"command\" = \"C:\\\\tools\\\\srv.exe\", \"env\" = {\"A\" = \"1\"}}",
+        ];
+        for value in expected {
+            let at = args.iter().position(|arg| arg == value).unwrap_or_else(|| panic!("missing {value} in {args:?}"));
+            assert_eq!(args[at - 1], "-c");
+        }
+        assert!(args.iter().any(|arg| arg.starts_with("hooks.UserPromptSubmit=")) && ["shell_environment_policy.inherit=\"all\"", "shell_environment_policy.ignore_default_excludes=true"].iter().all(|policy| args.iter().any(|arg| arg == policy)));
+        let readme = fs::read_to_string(dir.path().join("briefings").join("1234-abcd").join("README.md")).unwrap();
+        assert!(readme.contains(&format!("- my-skill: Use for tests. ({})", skill.join("SKILL.md").display())));
+        codex.mcp_servers.insert("bad name".into(), json!({ "command": "x" }));
+        assert_eq!(prepare_launch(&codex).err().map(|error| error.kind()), Some(ErrorKind::InvalidInput));
+        let mut claude = input("claude", dir.path(), PathBuf::from("claude"));
+        claude.skill_dirs = vec![skill];
+        prepare_launch(&claude).unwrap();
+        assert!(!fs::read_to_string(dir.path().join("briefings").join("1234-abcd").join("README.md")).unwrap().contains("## Skills"));
+    }
+
+    #[test]
+    fn turn_hook_records_the_turn_and_codex_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let (turn, usage, rollout) = (dir.path().join("t.json"), dir.path().join("u.json"), dir.path().join("rollout-2026-11-28T15-19-58-01a22286-f0bc-7000-9124-390e11e54b3a.jsonl"));
+        let count = |used: u64| {
+            json!({ "type": "event_msg", "payload": { "type": "token_count",
+                "info": { "last_token_usage": { "input_tokens": used, "output_tokens": 41 }, "model_context_window": 200000 },
+                "rate_limits": { "primary": { "used_percent": 12.5, "window_minutes": 300, "resets_at": 1798467603 }, "secondary": { "used_percent": 40.0, "window_minutes": 10080, "resets_at": 1798999999 } } } })
+        };
+        fs::write(&rollout, format!("{}\n{}\n{}\n", count(10), count(50000), json!({ "type": "event_msg", "payload": { "type": "task_complete" } }))).unwrap();
+        let vars = [("HARBOR_TURN_FILE", turn.display().to_string()), ("HARBOR_USAGE_FILE", usage.display().to_string())];
+        let env = |key: &str| vars.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone());
+        let payload = json!({ "hook_event_name": "Stop", "model": "gpt-5.6-luna", "transcript_path": rollout }).to_string();
+        turn_hook("stop", payload.as_bytes(), env).unwrap();
+        assert_eq!(read_turn(&turn).map(|turn| turn.working), Some(false));
+        let read = read_usage(&usage).unwrap();
+        assert_eq!(read.rate_limits.five_hour, Some(RateWindow { used_percentage: 12.5, resets_at: 1798467603 }));
+        assert_eq!(read.rate_limits.seven_day, Some(RateWindow { used_percentage: 40.0, resets_at: 1798999999 }));
+        assert_eq!(read.context, Some(ContextUsage { used_percentage: Some(25.0), used_tokens: Some(50000), context_window_size: 200000 }));
+        assert_eq!((read.model.as_deref(), read.transcript), (Some("gpt-5.6-luna"), Some(rollout.display().to_string())));
+
+        fs::remove_file(&usage).unwrap();
+        turn_hook("start", r#"{"transcript_path":"C:/claude/abc.jsonl"}"#.as_bytes(), env).unwrap();
+        assert_eq!(read_turn(&turn).map(|turn| turn.working), Some(true));
+        assert!(!usage.exists());
+        turn_hook("start", "".as_bytes(), env).unwrap();
+        assert_eq!(turn_hook("pause", "".as_bytes(), env).err().unwrap().kind(), ErrorKind::InvalidInput);
     }
 
     #[test]
@@ -564,9 +736,12 @@ mod tests {
         assert_eq!(prepare_launch(&claude).unwrap().args[7..], ["--resume", "conv-1"]);
         let mut codex = input("codex", dir.path(), PathBuf::from("codex"));
         let briefing_dir = dir.path().join("briefings").join("1234-abcd").display().to_string();
-        assert_eq!(prepare_launch(&codex).unwrap().args, ["--dangerously-bypass-approvals-and-sandbox", "--add-dir", &briefing_dir]);
+        let flags = ["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--no-daemon", "--add-dir", &briefing_dir, "-c"];
+        assert_eq!(prepare_launch(&codex).unwrap().args[..6], flags);
         codex.resume = Some("conv-2".into());
-        assert_eq!(prepare_launch(&codex).unwrap().args, ["resume", "conv-2", "--dangerously-bypass-approvals-and-sandbox", "--add-dir", &briefing_dir]);
+        assert_eq!(prepare_launch(&codex).unwrap().args[..8], [&["resume", "conv-2"][..], &flags[..]].concat());
+        codex.resume = Some("rollout-2026-11-28T15-19-58-01a22286-f0bc-7000-9124-390e11e54b3a".into());
+        assert_eq!(prepare_launch(&codex).unwrap().args[1], "01a22286-f0bc-7000-9124-390e11e54b3a");
     }
 
     #[test]

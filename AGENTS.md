@@ -14,6 +14,7 @@ Minimal, low-resource agent control center for Windows and Linux. Built from scr
 - Terminals in the web UI: the mouse wheel scrolls the terminal's own scrollback and never sends PageUp/keys to the program; Ctrl+A selects the whole prompt line and Backspace/Delete then removes it; Ctrl+C copies when text is selected (and only sends the interrupt when nothing is selected); copy must always work.
 - Claude sessions start in bypass-permissions mode by default (stock mode), as `prepare_launch` already does.
 - He wants one exe he can run in place of Harbor; a window wrapper or an installer can come once it is worth installing.
+- It is mainly a PROGRAM like Harbor (own window), not a website (Majky 2026-11-28). Look: the liquid glass material of his other apps (Moonwake Dashboard, MoonwakeManager), refined; terminals themselves stay near-opaque and readable. Default backdrop is dark and neutral (OLED black); backdrop and accent are customisable.
 - Launch with a chosen model and an extra system prompt, typed or loaded from a file (Majky 2026-11-28): DONE, see Progress.
 - No code comments. Lean code. Never read or write Agent Harbor's own data dir from tests except the read-only paths named in a task.
 

@@ -1,4 +1,4 @@
-use crate::{broken, failure, App, Caller, Reply};
+use crate::{broken, failure, type_line, App, Caller, Reply};
 use axum::{extract::State, http::StatusCode, Extension, Json};
 use dock_queue::{Action, Kind, Mode, NewDelivery, Sender, TargetState};
 use dock_term::needs_user;
@@ -9,7 +9,6 @@ use std::time::{Duration, Instant, SystemTime};
 const OWNER: &str = "owner";
 const TICK: Duration = Duration::from_millis(250);
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
-const BEFORE_ENTER: Duration = Duration::from_millis(150);
 const AFTER_INTERRUPT: Duration = Duration::from_millis(400);
 
 fn clock() -> f64 {
@@ -104,9 +103,10 @@ pub async fn run(app: App) {
                     typed = terminal.write(b"\x1b");
                     tokio::time::sleep(AFTER_INTERRUPT).await;
                 }
-                typed = typed.and_then(|()| terminal.write(text.as_bytes()));
-                tokio::time::sleep(BEFORE_ENTER).await;
-                if let Err(error) = typed.and_then(|()| terminal.write(b"\r")) {
+                if typed.is_ok() {
+                    typed = type_line(&terminal, &text).await;
+                }
+                if let Err(error) = typed {
                     app.queue.lock().unwrap().fail(delivery, &error.to_string());
                 }
                 let _ = app.save_queue();

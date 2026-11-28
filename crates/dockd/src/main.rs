@@ -14,7 +14,7 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use dock_agents::{detect_tools, prepare_launch, read_turn, read_usage, record_turn, usage_hook, LaunchInput, Tool, Usage, TURN_HOOK_ARG, USAGE_HOOK_ARG};
+use dock_agents::{detect_tools, prepare_launch, read_turn, read_usage, turn_hook, usage_hook, LaunchInput, Tool, Usage, TURN_HOOK_ARG, USAGE_HOOK_ARG};
 use dock_term::{keys_to_bytes, needs_user, read_history_tail, Terminal};
 
 mod delivery;
@@ -32,6 +32,7 @@ const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
 const STALE_TURN_SECONDS: f64 = 30.0;
 const MCP_IDLE: Duration = Duration::from_secs(90);
+const BEFORE_ENTER: Duration = Duration::from_millis(350);
 const DEFAULT_WAIT_SECONDS: u64 = 120;
 const SYSTEM_PROMPT_LIMIT: usize = 24_000;
 const HISTORY_CAP_BYTES: u64 = 4 << 20;
@@ -187,7 +188,7 @@ impl App {
             let stored = self.stored.lock().unwrap();
             let workspace = stored.workspaces.iter().find(|workspace| workspace.id == record.workspace_id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "that workspace is gone"))?;
             let account = record.account_id.as_ref().map(|id| stored.accounts.iter().find(|account| account.id == *id && account.agent_id == record.agent_id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "no such account for this tool"))).transpose()?;
-            let claude = record.agent_id == "claude";
+            let agent = record.agent_id != "shell";
             LaunchInput {
                 agent_id: record.agent_id.clone(),
                 program: tool.program.clone(),
@@ -201,8 +202,8 @@ impl App {
                 profile_dir: account.map(|account| account.profile_dir.clone()),
                 model: record.model.clone(),
                 system_prompt: record.system_prompt.clone(),
-                skill_dirs: if claude { stored.skill_dirs.clone() } else { Vec::new() },
-                mcp_servers: if claude { self.session_servers(&stored.mcp_servers, &record.token) } else { serde_json::Map::new() },
+                skill_dirs: if agent { stored.skill_dirs.clone() } else { Vec::new() },
+                mcp_servers: if agent { self.session_servers(&stored.mcp_servers, &record.token) } else { serde_json::Map::new() },
                 data_dir: self.data_dir.to_path_buf(),
                 api_url: self.api_url.to_string(),
                 api_token: record.token.clone(),
@@ -516,7 +517,7 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
     };
     app.launch(&record, false)?;
     if let Some(task) = &input.task {
-        app.terminal(&record.id)?.write(format!("{task}\r").as_bytes()).map_err(broken)?;
+        type_line(&*app.terminal(&record.id)?, task).await.map_err(broken)?;
     }
     let mut stored = app.stored.lock().unwrap();
     stored.sessions.push(record.clone());
@@ -592,12 +593,13 @@ struct TerminalInput {
 
 async fn terminal_input(State(app): State<App>, Extension(caller): Extension<Caller>, Json(input): Json<TerminalInput>) -> Reply {
     let terminal = app.terminal(&app.target(&caller, input.to_session_id)?)?;
-    let mut bytes = input.text.into_bytes();
-    if !bytes.is_empty() && input.submit.unwrap_or(true) {
-        bytes.push(b'\r');
-    }
-    bytes.extend(keys_to_bytes(&input.keys).map_err(|error| failure(StatusCode::BAD_REQUEST, error))?);
-    terminal.write(&bytes).map_err(|error| failure(StatusCode::CONFLICT, error))?;
+    let keys = keys_to_bytes(&input.keys).map_err(|error| failure(StatusCode::BAD_REQUEST, error))?;
+    let typed = match input.text.as_str() {
+        "" => Ok(()),
+        text if input.submit.unwrap_or(true) => type_line(&terminal, text).await,
+        text => terminal.write(text.as_bytes()),
+    };
+    typed.and_then(|()| terminal.write(&keys)).map_err(|error| failure(StatusCode::CONFLICT, error))?;
     Ok(Json(json!({ "typed": true })))
 }
 
@@ -639,6 +641,12 @@ async fn attach(mut socket: WebSocket, terminal: Arc<Terminal>, history: Vec<u8>
             },
         }
     }
+}
+
+async fn type_line(terminal: &Terminal, text: &str) -> io::Result<()> {
+    terminal.write(text.as_bytes())?;
+    tokio::time::sleep(BEFORE_ENTER).await;
+    terminal.write(b"\r")
 }
 
 fn router(app: App) -> Router {
@@ -689,8 +697,8 @@ fn main() {
             return;
         }
         Some(TURN_HOOK_ARG) => {
-            if let (Some(kind), Some(file)) = (args.get(2), env::var_os("HARBOR_TURN_FILE")) {
-                let _ = record_turn(kind, Path::new(&file));
+            if let Some(kind) = args.get(2) {
+                let _ = turn_hook(kind, io::stdin(), |key| env::var(key).ok());
             }
             return;
         }
