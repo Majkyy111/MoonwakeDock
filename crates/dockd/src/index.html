@@ -286,6 +286,8 @@
   #editor { margin-top: 4px; }
   #editor textarea { width: 100%; }
   #editor details { margin-bottom: 12px; }
+  .print { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin: -4px 0 12px; color: var(--text-3); font-size: 12px; }
+  .print code { font: 600 12px var(--mono); color: var(--text); letter-spacing: .02em; user-select: text; }
   #editor summary { margin-bottom: 10px; color: var(--text-2); cursor: pointer; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.985); } }
   @keyframes slide { from { opacity: 0; transform: translateX(14px); } }
@@ -422,8 +424,9 @@ const BROWSER_MS = 5000, GLOBE = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8"
 const MASK = "••••••", SECRET_PARTS = ["env", "headers"];
 const token = new URLSearchParams(location.search).get("token") || localStorage.getItem("dockToken") || prompt("MoonwakeDock token");
 localStorage.setItem("dockToken", token);
-const blank = (id, name, url, key) => ({ id, name, url, token: key, online: id === LOCAL, checked: 0, sessions: [], spaces: [], tools: [], usage: null, sent: [], browsers: new Map() });
-const machines = new Map([[LOCAL, blank(LOCAL, "This PC", "", token)]]);
+const blank = (id, name, url) => ({ id, name, url, online: id === LOCAL, checked: 0, sessions: [], spaces: [], tools: [], usage: null, sent: [], browsers: new Map() });
+const machines = new Map([[LOCAL, blank(LOCAL, "This PC", "")]]);
+const through = (machine) => (machine.id === LOCAL ? "" : `/v1/remote/${encodeURIComponent(machine.id)}`);
 let here = localStorage.getItem("dockMachine") || LOCAL;
 const at = () => machines.get(here) || machines.get(LOCAL);
 const saved = JSON.parse(localStorage.getItem("dockLayout") || "{}");
@@ -534,10 +537,10 @@ applyLook();
 async function api(path, body, machine = at(), patient = false) {
   let reply;
   try {
-    reply = await fetch(machine.url + path, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + machine.token, "Content-Type": "application/json" },
+    reply = await fetch(through(machine) + path, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: body && JSON.stringify(body), signal: patient ? undefined : AbortSignal.timeout(ANSWER_MS) });
   } catch { throw new Error(`${machine.name} does not answer`); }
-  if (reply.status === 401) throw new Error(`${machine.name}: wrong token`);
+  if (reply.status === 401) throw new Error(machine.id === LOCAL ? "Wrong token for this PC" : `${machine.name}: its stored token is wrong; add it again in Settings > Machines`);
   const data = await reply.json().catch(() => ({}));
   if (!reply.ok) throw new Error(data.error || reply.statusText);
   return data;
@@ -600,7 +603,7 @@ function attach(id) {
   const replay = async (machine) => {
     term.reset();
     try {
-      const reply = await fetch(`${machine.url}/v1/terminal/history?id=${id}`, { headers: { Authorization: "Bearer " + machine.token }, signal: AbortSignal.timeout(ANSWER_MS) });
+      const reply = await fetch(`${through(machine)}/v1/terminal/history?id=${id}`, { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(ANSWER_MS) });
       if (!reply.ok) throw new Error("No stored output for this session.");
       term.write(new Uint8Array(await reply.arrayBuffer()));
     } catch (error) { term.write(`\x1b[2m${error.message}\x1b[0m`); }
@@ -609,8 +612,7 @@ function attach(id) {
     const session = byId(id), machine = homeOf(session);
     one.live = session.live;
     if (!session.live) return replay(machine);
-    const base = machine.url ? machine.url.replace(/^http/, "ws") : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
-    const socket = new WebSocket(`${base}/v1/terminal/ws?id=${id}&token=${encodeURIComponent(machine.token)}`);
+    const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${through(machine)}/v1/terminal/ws?id=${id}&token=${encodeURIComponent(token)}`);
     socket.binaryType = "arraybuffer";
     let replayed = REPLAY_FRAMES;
     one.replaying = true;
@@ -1169,7 +1171,7 @@ async function loadMachines() {
   let list = [];
   try { list = await api("/v1/machines", null, machines.get(LOCAL)); } catch { return; }
   for (const id of [...machines.keys()]) if (id !== LOCAL && !list.some((one) => one.id === id)) machines.delete(id);
-  for (const one of list) Object.assign(machines.get(one.id) || machines.set(one.id, blank(one.id, one.name, "", "")).get(one.id), { name: one.name, url: one.url.replace(/\/+$/, ""), token: one.token });
+  for (const one of list) Object.assign(machines.get(one.id) || machines.set(one.id, blank(one.id, one.name, "")).get(one.id), { name: one.name, url: one.url });
   if (!machines.has(here)) here = LOCAL;
 }
 
@@ -1330,34 +1332,51 @@ async function providersPart(body) {
 }
 
 async function machinesPart(body) {
-  const warn = node("p", "bad"), list = node("div", "rows"), editor = Object.assign(node("div"), { id: "editor" }), local = machines.get(LOCAL);
+  const warn = node("p", "bad"), list = node("div", "rows"), editor = Object.assign(node("div"), { id: "editor" }), local = machines.get(LOCAL), mine = await api("/v1/settings", {}, local);
   let known = await api("/v1/machines", null, local);
   const save = async (next) => { known = await api("/v1/machines", next, local); await loadMachines(); await refresh(); drawn = ""; drawChrome(); editor.replaceChildren(); draw(); };
   const edit = (machine) => {
-    const name = typed("Name, for example MiniPC", machine?.name), url = typed("Address, for example http://192.168.1.4:8870", machine?.url), key = Object.assign(typed(machine ? "Leave empty to keep the token" : "Owner token of that machine"), { type: "password" });
-    const actions = node("div", "adder");
+    const name = typed("Name, for example MiniPC", machine?.name), url = typed("Address, for example https://192.168.1.4:8870", machine?.url), key = Object.assign(typed(machine ? "Leave empty to keep the stored token" : "Owner token of that machine"), { type: "password" });
+    const print = node("p", "print"), actions = node("div", "adder");
+    let fingerprint = machine?.fingerprint || "", checked = machine?.url || "";
+    const show = () => print.replaceChildren(...(fingerprint ? [node("code", "", fingerprint), node("span", "", "compare with Settings > Machines on that PC")] : [node("span", "", checked.startsWith("http://") ? "A plain local address (for trials) has no fingerprint." : "Its fingerprint shows here once the address answers.")]));
+    const probe = async () => {
+      const address = url.value.trim().replace(/\/+$/, "");
+      if (address === checked && fingerprint) return;
+      fingerprint = "";
+      show();
+      if (!/^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(address + "/")) throw new Error("The address must start with https://, for example https://192.168.1.4:8870");
+      if (address.startsWith("https://")) fingerprint = (await api("/v1/machines/probe", { url: address }, local, true)).fingerprint;
+      checked = address;
+      show();
+    };
+    url.onchange = () => act(warn, probe);
     actions.append(button("Save", () => act(warn, async () => {
-      if (!name.value.trim() || !/^https?:\/\//.test(url.value.trim())) throw new Error("Give a name and an address that starts with http://");
+      if (!name.value.trim()) throw new Error("Give the machine a name");
       if (!machine && !key.value) throw new Error("Paste the owner token of that machine (token.txt in its data folder)");
-      const entry = { ...(machine ? { id: machine.id } : {}), name: name.value.trim(), url: url.value.trim().replace(/\/+$/, ""), token: key.value || machine.token };
+      await probe();
+      const entry = { ...(machine ? { id: machine.id } : {}), name: name.value.trim(), url: checked, fingerprint, ...(key.value ? { token: key.value } : {}) };
       await save(machine ? known.map((one) => (one.id === machine.id ? entry : one)) : [...known, entry]);
     }), "primary"), button("Cancel", () => editor.replaceChildren()));
-    editor.replaceChildren(field("Name", name), field("Address", url), field("Token", key), actions);
+    editor.replaceChildren(field("Name", name), field("Address", url), print, field("Token", key), actions);
+    show();
     name.focus();
   };
   const draw = () => {
     list.replaceChildren(line("This PC", "this computer"), ...known.map((one) => {
-      const made = line(one.name, `${one.url} · token ${MASK} · ${machines.get(one.id)?.online ? "online" : "offline"}`, button("Edit", () => edit(one)),
+      const made = line(one.name, `${one.url} \u00b7 ${one.fingerprint ? "fingerprint " + one.fingerprint : "no fingerprint yet: edit and save it again"} \u00b7 ${machines.get(one.id)?.online ? "online" : "offline"}`, button("Edit", () => edit(one)),
         button("Remove", () => act(warn, async () => { if (await ask(`Remove ${one.name}?`, { text: "It only leaves this list. Nothing on that machine changes.", yes: "Remove" })) await save(known.filter((other) => other.id !== one.id)); })));
       made.prepend(node("span", "dot " + (machines.get(one.id)?.online ? "waiting" : "")));
       return made;
     }));
     list.firstChild.prepend(node("span", "dot waiting"));
   };
-  body.append(node("p", "", "Other computers that run MoonwakeDock. This window talks to each one directly, so it must be reachable on your network. Its token is the owner token from that machine."), node("p", "hintline", "Agents on this PC can message agents on the machines listed here."), list, button("Add a machine", () => edit(null)), editor);
+  body.append(node("p", "", "Other computers that run MoonwakeDock. This PC connects to each one encrypted and checks its fingerprint, so nothing else can stand in for it. The token is the owner token from that machine (token.txt in its data folder)."), node("p", "hintline", "Agents on this PC can message agents on the machines listed here."), list, button("Add a machine", () => edit(null)), editor);
   body.append(node("h3", "sub", "This PC"));
-  toggle(body, "Let other PCs on my network connect", "allowLan", await api("/v1/settings", {}, local), local, warn, ["Only on a home network you trust: the connection is not encrypted.", "Windows will ask for permission to change the firewall.", "Takes effect after restarting MoonwakeDock."]);
-  body.append(warn);
+  toggle(body, "Let other PCs on my network connect", "allowLan", mine, local, warn, ["Only on a network you trust. Other PCs connect encrypted; compare the fingerprint below when you add this PC on another one.", "Windows will ask for permission to change the firewall.", "Takes effect after restarting MoonwakeDock."]);
+  const print = node("p", "print");
+  print.append(node("span", "", "This PC's fingerprint"), node("code", "", mine.fingerprint || "not made yet"));
+  body.append(print, warn);
   draw();
 }
 
