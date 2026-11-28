@@ -65,7 +65,7 @@ pub async fn remote(machine: &Machine, method: &str, path: &str, body: Option<&V
 
 async fn route(app: &App, caller: &Caller, mut input: Outgoing, kind: Kind) -> Reply {
     let Some(wanted) = input.machine.take() else { return send(app, caller, input, kind) };
-    let machine = app.stored.lock().unwrap().machines.iter().find(|machine| machine.id == wanted || machine.name.eq_ignore_ascii_case(&wanted)).cloned().ok_or_else(|| failure(StatusCode::NOT_FOUND, "no such machine"))?;
+    let machine = crate::relay::machine(app, &wanted)?;
     let (label, path) = match kind {
         Kind::Prompt => ("Prompt", "/v1/prompt"),
         Kind::Message => ("Message", "/v1/messages"),

@@ -27,6 +27,7 @@ mod install;
 mod lan;
 #[cfg(windows)]
 mod shell;
+mod relay;
 mod tls;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -118,6 +119,7 @@ struct Machine {
     id: String,
     name: String,
     url: String,
+    #[serde(default, skip_serializing)]
     token: String,
     #[serde(default)]
     fingerprint: Option<String>,
@@ -462,7 +464,7 @@ async fn authorize(State(app): State<App>, mut request: Request, next: Next) -> 
         return failure(StatusCode::FORBIDDEN, "MoonwakeDock only answers this PC and its own network").into_response();
     }
     let header = request.headers().get(AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer "));
-    let query = request.uri().query().filter(|_| request.uri().path() == "/v1/terminal/ws").and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("token=")));
+    let query = request.uri().query().filter(|_| request.uri().path().ends_with("/v1/terminal/ws")).and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("token=")));
     let sent = header.or(query).unwrap_or("").to_owned();
     let sent = sent.as_str();
     let caller = if sent == &*app.admin_token {
@@ -743,10 +745,11 @@ async fn set_machines(State(app): State<App>, Extension(caller): Extension<Calle
     if caller.0.is_some() {
         return Err(failure(StatusCode::FORBIDDEN, "only the owner sets other machines"));
     }
-    if let Some(bad) = list.iter().find(|machine| machine.name.trim().is_empty() || tls::address(&machine.url).is_err()) {
-        return Err(failure(StatusCode::BAD_REQUEST, format!("machine {:?} needs a name and an address like https://192.168.1.4:8870", bad.name)));
-    }
     let mut stored = app.stored.lock().unwrap();
+    let list: Vec<Machine> = list.into_iter().map(|machine| Machine { token: if machine.token.is_empty() { stored.machines.iter().find(|known| known.id == machine.id).map(|known| known.token.clone()).unwrap_or_default() } else { machine.token.clone() }, ..machine }).collect();
+    if let Some(bad) = list.iter().find(|machine| machine.name.trim().is_empty() || machine.token.is_empty() || tls::address(&machine.url).is_err()) {
+        return Err(failure(StatusCode::BAD_REQUEST, format!("machine {:?} needs a name, its token and an address like https://192.168.1.4:8870", bad.name)));
+    }
     stored.machines = list;
     app.save(&stored).map_err(broken)?;
     Ok(Json(json!(stored.machines)))
@@ -1161,6 +1164,8 @@ fn router(app: App) -> Router {
         .route("/v1/settings", post(settings))
         .route("/v1/machines", get(machines).post(set_machines))
         .route("/v1/machines/probe", post(probe_machine))
+        .route("/v1/remote/{machine}/v1/terminal/ws", get(relay::terminal))
+        .route("/v1/remote/{machine}/{*path}", axum::routing::any(relay::forward))
         .route("/v1/providers", get(providers).post(set_provider))
         .route("/v1/providers/delete", post(delete_provider))
         .route("/v1/mcp", get(mcp).post(set_mcp))
@@ -1388,11 +1393,14 @@ mod tests {
         assert_eq!((kept[0]["name"].as_str(), kept[0]["hasKey"].as_bool(), kept.as_array().unwrap().len()), (Some("Deeper"), Some(true), 1));
         assert_eq!(call(&app, "POST", "/v1/providers/delete", "owner", json!({ "id": listed[0]["id"] })).await.1, json!([]));
         let (status, saved) = call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "MiniPC", "url": "https://192.168.1.4:8870", "token": "secret", "fingerprint": "AB12" }])).await;
-        assert_eq!((status, saved[0]["name"].as_str(), saved[0]["token"].as_str()), (StatusCode::OK, Some("MiniPC"), Some("secret")), "{saved}");
+        assert_eq!((status, saved[0]["name"].as_str(), saved[0].get("token")), (StatusCode::OK, Some("MiniPC"), None), "{saved}");
         assert!(!fs::read_to_string(data.path().join("state.json")).unwrap().contains("secret"));
         let reopened = App::open("owner", "http://127.0.0.1:1", data.path(), false).unwrap();
         let kept = call(&reopened, "GET", "/v1/machines", "owner", Value::Null).await.1;
-        assert_eq!((kept[0]["token"].as_str(), kept[0]["fingerprint"].as_str()), (Some("secret"), Some("AB12")));
+        assert_eq!((kept[0].get("token"), kept[0]["fingerprint"].as_str(), reopened.stored.lock().unwrap().machines[0].token.as_str()), (None, Some("AB12"), "secret"));
+        assert_eq!(call(&reopened, "POST", "/v1/machines", "owner", json!([{ "id": kept[0]["id"], "name": "MiniPC 2", "url": "https://192.168.1.4:8870", "fingerprint": "AB12" }])).await.0, StatusCode::OK);
+        assert_eq!(reopened.stored.lock().unwrap().machines[0].token, "secret");
+        assert_eq!(call(&reopened, "POST", "/v1/machines", "owner", json!([{ "name": "New", "url": "https://192.168.1.5:8870" }])).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "MiniPC", "url": "http://192.168.1.4:8870", "token": "secret" }])).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(call(&app, "POST", "/v1/machines", "owner", json!([{ "name": "", "url": "x", "token": "" }])).await.0, StatusCode::BAD_REQUEST);
 
