@@ -10,7 +10,10 @@ use axum::{
         StatusCode,
     },
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     routing::{get, post},
     Extension, Json, Router,
 };
@@ -314,6 +317,9 @@ impl App {
             let _ = self.save(&stored);
         }
         drop(stored);
+        for (id, _) in terminals.iter().filter(|(_, ended)| *ended) {
+            self.hub.end_session(id);
+        }
         self.terminals.lock().unwrap().retain(|id, _| !terminals.contains(&(id.clone(), true)));
     }
 }
@@ -430,14 +436,25 @@ async fn set_mcp(State(app): State<App>, Json(servers): Json<serde_json::Map<Str
     Ok(Json(json!({ "servers": app.hub.status() })))
 }
 
-async fn mcp_call(State(app): State<App>, axum::extract::Path(name): axum::extract::Path<String>, Json(request): Json<Value>) -> Response {
+async fn mcp_call(State(app): State<App>, Extension(caller): Extension<Caller>, axum::extract::Path(name): axum::extract::Path<String>, Json(request): Json<Value>) -> Response {
     if request.is_array() {
         return failure(StatusCode::BAD_REQUEST, "send one JSON-RPC message per request").into_response();
     }
-    match app.hub.handle(&name, request).await {
+    match app.hub.handle_for(&name, caller.0.as_deref().unwrap_or(""), request).await {
         Some(reply) => Json(reply).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+async fn mcp_stream(State(app): State<App>, Extension(caller): Extension<Caller>, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    let Some(notifications) = app.hub.subscribe(&name, caller.0.as_deref().unwrap_or("")) else {
+        return failure(StatusCode::NOT_FOUND, "no such MCP server").into_response();
+    };
+    let events = futures_util::stream::unfold(notifications, |mut notifications| async {
+        let event = Event::default().event("message").data(notifications.recv().await?.to_string());
+        Some((Ok::<_, std::convert::Infallible>(event), notifications))
+    });
+    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
 }
 
 async fn usage(State(app): State<App>) -> Json<Value> {
@@ -535,6 +552,7 @@ async fn delete_session(State(app): State<App>, Json(input): Json<SessionRef>) -
     if let Some(terminal) = app.terminals.lock().unwrap().remove(&input.session_id) {
         terminal.kill();
     }
+    app.hub.end_session(&input.session_id);
     let mut stored = app.stored.lock().unwrap();
     let before = stored.sessions.len();
     stored.sessions.retain(|session| session.id != input.session_id);
@@ -666,7 +684,7 @@ fn router(app: App) -> Router {
         .route("/v1/accounts", get(accounts).post(create_account))
         .route("/v1/skills", get(skills).post(set_skills))
         .route("/v1/mcp", get(mcp).post(set_mcp))
-        .route("/mcp/{name}", post(mcp_call))
+        .route("/mcp/{name}", post(mcp_call).get(mcp_stream))
         .route("/v1/usage", get(usage))
         .route("/v1/attention", get(attention))
         .route("/v1/state", get(state))
@@ -847,6 +865,7 @@ mod tests {
         let (status, reply) = call(&app, "POST", "/mcp/nope", &token, json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" })).await;
         assert_eq!((status, reply["id"].as_i64(), reply["error"].is_object()), (StatusCode::OK, Some(7), true));
         assert_eq!(call(&app, "POST", "/mcp/demo", &token, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.0, StatusCode::ACCEPTED);
+        assert_eq!(call(&app, "GET", "/mcp/nope", &token, Value::Null).await.0, StatusCode::NOT_FOUND);
         assert_eq!(call(&app, "POST", "/mcp/demo", "wrong", json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await.0, StatusCode::UNAUTHORIZED);
         let through = app.session_servers(&serde_json::from_value(json!({ "local": { "command": "x" }, "remote": { "type": "http", "url": "u" } })).unwrap(), "tok");
         assert_eq!(through["local"], json!({ "type": "http", "url": "http://127.0.0.1:1/mcp/local", "headers": { "Authorization": "Bearer tok" } }));

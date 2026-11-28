@@ -13,6 +13,7 @@ dock-agents = { path = "../dock-agents" }
 dock-mcp = { path = "../dock-mcp" }
 dock-queue = { path = "../dock-queue" }
 dock-term = { path = "../dock-term" }
+futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
@@ -23,7 +24,6 @@ tao = "0.37"
 wry = "0.57"
 
 [dev-dependencies]
-futures-util = "0.3"
 tokio-tungstenite = "0.26"
 tempfile = "3"
 http-body-util = "0.1"
