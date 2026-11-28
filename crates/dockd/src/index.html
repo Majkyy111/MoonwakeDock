@@ -30,6 +30,15 @@
   #terminal { flex: 1; min-height: 0; padding: 8px; }
   #empty { margin: auto; color: var(--dim); }
   .xterm-viewport { scrollbar-color: #2c313d transparent; scrollbar-width: thin; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 18px; width: min(560px, 92vw); }
+  dialog::backdrop { background: rgba(0, 0, 0, .55); }
+  dialog h3 { margin: 0 0 12px; }
+  dialog label { display: grid; gap: 5px; margin-bottom: 12px; color: var(--dim); }
+  dialog input:not([type=file]), dialog textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; resize: vertical; }
+  dialog textarea { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+  dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 0; padding: 0; }
+  dialog menu button { background: #1f2330; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 16px; cursor: pointer; }
+  dialog menu button.go { background: var(--accent); border-color: var(--accent); color: #0d0e12; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -42,6 +51,25 @@
   <div id="title"></div>
   <div id="terminal"><div id="empty">Start or pick a session.</div></div>
 </main>
+<dialog id="launch">
+  <form method="dialog">
+    <h3 id="launchTitle"></h3>
+    <label>Model
+      <input id="model" list="models" placeholder="default" autocomplete="off">
+      <datalist id="models"><option value="opus"><option value="sonnet"><option value="haiku"><option value="fable"></datalist>
+    </label>
+    <div id="promptPart">
+      <label>Extra system prompt
+        <textarea id="extra" rows="8" placeholder="Added after the session briefing line"></textarea>
+      </label>
+      <label class="file">Load from a file <input id="promptFile" type="file" accept=".md,.txt,text/*"></label>
+    </div>
+    <menu>
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="start" class="go">Start</button>
+    </menu>
+  </form>
+</dialog>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
 <script>
@@ -119,22 +147,51 @@ async function refresh() {
   }
 }
 
-async function launch(agentId) {
+async function workspace() {
   let workspaces = await api("/v1/workspaces");
   if (!workspaces.length) {
     const folder = prompt("Folder for the first workspace", "D:\\Projects");
-    if (!folder) return;
+    if (!folder) return null;
     workspaces = [await api("/v1/workspaces", { name: folder.split(/[\\/]/).filter(Boolean).pop(), folder })];
   }
-  try { open(await api("/v1/sessions", { agentId, workspaceId: workspaces[0].id })); } catch (error) { alert(error.message); }
+  return workspaces[0].id;
 }
+
+async function start(options) {
+  const workspaceId = await workspace();
+  if (!workspaceId) return;
+  try { open(await api("/v1/sessions", { ...options, workspaceId })); } catch (error) { alert(error.message); }
+}
+
+const dialog = document.getElementById("launch");
+const model = document.getElementById("model"), extra = document.getElementById("extra");
+function configure(tool) {
+  const saved = JSON.parse(localStorage.getItem("dockLaunch:" + tool.agentId) || "{}");
+  document.getElementById("launchTitle").textContent = `New ${tool.name}`;
+  model.value = saved.model || "";
+  extra.value = saved.systemPrompt || "";
+  document.getElementById("promptPart").hidden = tool.agentId !== "claude";
+  dialog.returnValue = "";
+  dialog.onclose = () => {
+    if (dialog.returnValue !== "start") return;
+    const chosen = { model: model.value.trim(), systemPrompt: tool.agentId === "claude" ? extra.value : "" };
+    localStorage.setItem("dockLaunch:" + tool.agentId, JSON.stringify(chosen));
+    start({ agentId: tool.agentId, ...chosen });
+  };
+  dialog.showModal();
+}
+document.getElementById("promptFile").onchange = async (event) => {
+  const file = event.target.files[0];
+  if (file) extra.value = await file.text();
+  event.target.value = "";
+};
 
 api("/v1/launch-options").then((tools) => {
   for (const tool of tools) {
     const button = document.createElement("button");
     button.className = "new";
     button.textContent = `New ${tool.name}`;
-    button.onclick = () => launch(tool.agentId);
+    button.onclick = () => (tool.agentId === "shell" ? start({ agentId: "shell" }) : configure(tool));
     document.getElementById("launchers").append(button);
   }
 });

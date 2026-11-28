@@ -77,6 +77,8 @@ pub struct LaunchInput {
     pub skill_dirs: Vec<PathBuf>,
     pub mcp_servers: serde_json::Map<String, Value>,
     pub profile_dir: Option<PathBuf>,
+    pub model: Option<String>,
+    pub system_prompt: Option<String>,
     pub data_dir: PathBuf,
     pub api_url: String,
     pub api_token: String,
@@ -142,6 +144,10 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
     let usage_file = usage_dir.join(format!("{}.json", input.session_id));
     let turns_dir = input.data_dir.join("turns");
     let turn_file = turns_dir.join(format!("{}.json", input.session_id));
+    if input.system_prompt.is_some() && input.agent_id != "claude" {
+        return Err(io::Error::new(ErrorKind::Unsupported, "only claude takes an extra system prompt"));
+    }
+    let model = input.model.iter().flat_map(|model| ["--model".to_string(), model.clone()]);
     let args: Vec<String> = match input.agent_id.as_str() {
         "shell" => Vec::new(),
         "claude" => {
@@ -150,10 +156,11 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
                 "--add-dir".into(),
                 briefing_arg,
                 "--append-system-prompt".into(),
-                intro(input, &readme),
+                [Some(intro(input, &readme)), input.system_prompt.clone()].into_iter().flatten().collect::<Vec<_>>().join("\n\n"),
                 "--settings".into(),
                 claude_settings()?,
             ];
+            args.extend(model);
             if !input.mcp_servers.is_empty() {
                 let mcp_dir = input.data_dir.join("mcp");
                 fs::create_dir_all(&mcp_dir)?;
@@ -172,6 +179,7 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
             .iter()
             .flat_map(|id| ["resume".to_string(), id.clone()])
             .chain(["--dangerously-bypass-approvals-and-sandbox".into(), "--add-dir".into(), briefing_arg])
+            .chain(model)
             .collect(),
         other => return Err(io::Error::new(ErrorKind::Unsupported, format!("no launch for agent {other}"))),
     };
@@ -456,6 +464,8 @@ mod tests {
             skill_dirs: Vec::new(),
             mcp_servers: serde_json::Map::new(),
             profile_dir: None,
+            model: None,
+            system_prompt: None,
             data_dir: data_dir.to_path_buf(),
             api_url: "http://127.0.0.1:9".into(),
             api_token: "secret-token-xyz".into(),
@@ -477,6 +487,25 @@ mod tests {
         if cfg!(windows) {
             assert!(shell.version.as_deref().is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())), "{shell:?}");
         }
+    }
+
+    #[test]
+    fn model_and_extra_system_prompt_reach_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut chosen = input("claude", dir.path(), PathBuf::from("claude"));
+        chosen.model = Some("sonnet".into());
+        chosen.system_prompt = Some("Answer in Czech.".into());
+        let spec = prepare_launch(&chosen).unwrap();
+        assert!(spec.args[4].contains("Test Agent") && spec.args[4].ends_with("\n\nAnswer in Czech."));
+        assert_eq!(spec.args.iter().filter(|arg| *arg == "--append-system-prompt").count(), 1);
+        let at = spec.args.iter().position(|arg| arg == "--model").unwrap();
+        assert_eq!(spec.args[at + 1], "sonnet");
+
+        chosen.agent_id = "codex".into();
+        assert_eq!(prepare_launch(&chosen).err().map(|error| error.kind()), Some(ErrorKind::Unsupported));
+        chosen.system_prompt = None;
+        let spec = prepare_launch(&chosen).unwrap();
+        assert_eq!(spec.args[spec.args.len() - 2..], ["--model", "sonnet"]);
     }
 
     #[test]

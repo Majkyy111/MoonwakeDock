@@ -26,6 +26,7 @@ use std::{
 const APP_NAME: &str = "MoonwakeDock";
 const BUSY_SECONDS: f64 = 4.0;
 const DEFAULT_WAIT_SECONDS: u64 = 120;
+const SYSTEM_PROMPT_LIMIT: usize = 24_000;
 const HISTORY_CAP_BYTES: u64 = 4 << 20;
 const ATTACH_HISTORY_BYTES: usize = 256 << 10;
 const FIRST_NAMES: [&str; 16] = ["Avery", "Caleb", "Elias", "Ivy", "Leo", "Maya", "Nora", "Owen", "Ruby", "Theo", "Vera", "Zoe", "Felix", "Lily", "Finn", "Aria"];
@@ -41,7 +42,7 @@ const ENDPOINTS: [&str; 17] = [
     "GET /v1/launch-options",
     "GET /v1/workspaces",
     "POST /v1/workspaces {name, folder}",
-    "POST /v1/sessions {agentId, workspaceId?, name?, task?}",
+    "POST /v1/sessions {agentId, workspaceId?, name?, task?, model?, systemPrompt?, systemPromptFile?}",
     "POST /v1/sessions/delete {sessionId}",
     "GET /v1/terminals?lines=8",
     "GET /v1/terminal?id=ID&lines=N (no id: your own)",
@@ -69,6 +70,8 @@ struct SessionRecord {
     token: String,
     created_at: u64,
     ended_at: Option<u64>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -174,6 +177,7 @@ impl App {
             "sessionId": session.id,
             "name": session.name,
             "agentId": session.agent_id,
+            "model": session.model,
             "workspaceId": session.workspace_id,
             "workspaceName": workspace.map(|workspace| &workspace.name),
             "workspaceFolder": workspace.map(|workspace| &workspace.folder),
@@ -271,9 +275,23 @@ struct NewSession {
     workspace_id: Option<String>,
     name: Option<String>,
     task: Option<String>,
+    model: Option<String>,
+    system_prompt: Option<String>,
+    system_prompt_file: Option<PathBuf>,
+}
+
+fn extra_prompt(text: Option<String>, file: Option<PathBuf>) -> Result<Option<String>, Failure> {
+    let from_file = file.map(|file| fs::read_to_string(&file).map_err(|error| failure(StatusCode::BAD_REQUEST, format!("{}: {error}", file.display())))).transpose()?;
+    let prompt = [text, from_file].into_iter().flatten().map(|part| part.trim().to_owned()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+    if prompt.len() > SYSTEM_PROMPT_LIMIT {
+        return Err(failure(StatusCode::BAD_REQUEST, format!("the system prompt is {} bytes; the command line takes {SYSTEM_PROMPT_LIMIT}", prompt.len())));
+    }
+    Ok(Some(prompt).filter(|prompt| !prompt.is_empty()))
 }
 
 async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -> Reply {
+    let model = input.model.map(|model| model.trim().to_owned()).filter(|model| !model.is_empty());
+    let system_prompt = extra_prompt(input.system_prompt, input.system_prompt_file)?;
     let tool = app.tools.iter().find(|tool| tool.id == input.agent_id).ok_or_else(|| failure(StatusCode::BAD_REQUEST, format!("{} is not installed on this machine", input.agent_id)))?;
     let workspace = {
         let stored = app.stored.lock().unwrap();
@@ -292,6 +310,7 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
         token: new_id(),
         created_at: now(),
         ended_at: None,
+        model: model.clone(),
         id,
     };
     let spec = prepare_launch(&LaunchInput {
@@ -304,6 +323,8 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
         workspace_folder: workspace.folder,
         resume: None,
         profile_dir: None,
+        model,
+        system_prompt,
         skill_dirs: Vec::new(),
         mcp_servers: serde_json::Map::new(),
         working_folder: record.working_folder.clone(),
@@ -554,8 +575,16 @@ mod tests {
 
         let (status, workspace) = call(&app, "POST", "/v1/workspaces", "owner", json!({ "name": "Test space", "folder": data.path() })).await;
         assert_eq!(status, StatusCode::OK);
-        let (status, created) = call(&app, "POST", "/v1/sessions", "owner", json!({ "agentId": "shell", "workspaceId": workspace["id"], "name": "Dock Tester" })).await;
+        let prompt_file = data.path().join("role.md");
+        fs::write(&prompt_file, "From the file.\n").unwrap();
+        assert_eq!(extra_prompt(Some(" Typed. ".into()), Some(prompt_file.clone())).unwrap().as_deref(), Some("Typed.\n\nFrom the file."));
+        assert_eq!(extra_prompt(Some("  ".into()), None).unwrap(), None);
+        assert!(extra_prompt(Some("x".repeat(SYSTEM_PROMPT_LIMIT + 1)), None).is_err());
+        assert!(extra_prompt(None, Some(data.path().join("missing.md"))).is_err());
+        assert_eq!(call(&app, "POST", "/v1/sessions", "owner", json!({ "agentId": "shell", "systemPromptFile": prompt_file })).await.0, StatusCode::BAD_REQUEST);
+        let (status, created) = call(&app, "POST", "/v1/sessions", "owner", json!({ "agentId": "shell", "workspaceId": workspace["id"], "name": "Dock Tester", "model": " " })).await;
         assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["model"], Value::Null);
         let id = created["sessionId"].as_str().unwrap().to_owned();
         assert_eq!(created["workspaceName"], "Test space");
         assert_eq!(created["live"], true);
