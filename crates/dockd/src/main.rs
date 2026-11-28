@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use dock_agents::{detect_tools, prepare_launch, read_usage, record_usage, LaunchInput, Tool, USAGE_HOOK_ARG};
+use dock_agents::{detect_tools, prepare_launch, read_usage, record_turn, usage_hook, LaunchInput, Tool, TURN_HOOK_ARG, USAGE_HOOK_ARG};
 use dock_term::{keys_to_bytes, needs_user, read_history_tail, Terminal};
 
 mod delivery;
@@ -473,11 +473,19 @@ fn data_home() -> PathBuf {
 }
 
 fn main() {
-    if env::args().nth(1).as_deref() == Some(USAGE_HOOK_ARG) {
-        if let Some(file) = env::var_os("HARBOR_USAGE_FILE") {
-            let _ = record_usage(io::stdin(), Path::new(&file));
+    let args: Vec<String> = env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some(USAGE_HOOK_ARG) => {
+            let _ = usage_hook(io::stdin(), io::stdout(), |key| env::var(key).ok());
+            return;
         }
-        return;
+        Some(TURN_HOOK_ARG) => {
+            if let (Some(kind), Some(file)) = (args.get(2), env::var_os("HARBOR_TURN_FILE")) {
+                let _ = record_turn(kind, Path::new(&file));
+            }
+            return;
+        }
+        _ => {}
     }
     serve();
 }

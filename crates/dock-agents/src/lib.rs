@@ -17,6 +17,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 const APP_NAME: &str = "Agent Harbor";
 pub const USAGE_HOOK_ARG: &str = "usage-hook";
+pub const TURN_HOOK_ARG: &str = "turn-hook";
 const HIDDEN_ENV: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SSE_PORT"];
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -28,6 +29,12 @@ pub struct Usage {
     pub model: Option<String>,
     #[serde(rename = "observedAt")]
     pub observed_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Turn {
+    pub working: bool,
+    pub at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -133,6 +140,8 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
     let briefing_arg = briefing_dir.display().to_string();
     let usage_dir = input.data_dir.join("usage");
     let usage_file = usage_dir.join(format!("{}.json", input.session_id));
+    let turns_dir = input.data_dir.join("turns");
+    let turn_file = turns_dir.join(format!("{}.json", input.session_id));
     let args: Vec<String> = match input.agent_id.as_str() {
         "shell" => Vec::new(),
         "claude" => {
@@ -143,7 +152,7 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
                 "--append-system-prompt".into(),
                 intro(input, &readme),
                 "--settings".into(),
-                usage_settings()?,
+                claude_settings()?,
             ];
             if !input.mcp_servers.is_empty() {
                 let mcp_dir = input.data_dir.join("mcp");
@@ -168,6 +177,7 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
     };
     fs::create_dir_all(&briefing_dir)?;
     fs::create_dir_all(&usage_dir)?;
+    fs::create_dir_all(&turns_dir)?;
     let notes = briefing_dir.join("NOTES.md");
     fs::write(&readme, briefing(input, &notes))?;
     if let Err(error) = fs::OpenOptions::new().write(true).create_new(true).open(&notes) {
@@ -187,6 +197,7 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         ("HARBOR_API_URL", input.api_url.clone()),
         ("HARBOR_API_TOKEN", input.api_token.clone()),
         ("HARBOR_USAGE_FILE", usage_file.display().to_string()),
+        ("HARBOR_TURN_FILE", turn_file.display().to_string()),
     ];
     let mut env: Vec<(String, String)> = env.into_iter().map(|(key, value)| (key.to_string(), value)).collect();
     let profile_var = match input.agent_id.as_str() {
@@ -263,9 +274,14 @@ fn skills_plugin(data_dir: &Path, skill_dirs: &[PathBuf]) -> io::Result<PathBuf>
     Ok(plugin)
 }
 
-fn usage_settings() -> io::Result<String> {
+fn claude_settings() -> io::Result<String> {
     let exe = std::env::current_exe()?.display().to_string().replace('\\', "/");
-    Ok(json!({ "statusLine": { "type": "command", "command": format!("\"{exe}\" {USAGE_HOOK_ARG}") } }).to_string())
+    let turn_hook = |kind: &str| json!([{ "hooks": [{ "type": "command", "command": format!("\"{exe}\" {TURN_HOOK_ARG} {kind}") }] }]);
+    Ok(json!({
+        "statusLine": { "type": "command", "command": format!("\"{exe}\" {USAGE_HOOK_ARG}") },
+        "hooks": { "UserPromptSubmit": turn_hook("start"), "Stop": turn_hook("stop") }
+    })
+    .to_string())
 }
 
 pub fn usage_hook(payload: impl Read, mut out: impl Write, env: impl Fn(&str) -> Option<String>) -> io::Result<()> {
@@ -344,11 +360,32 @@ pub fn record_usage(payload: impl Read, usage_file: &Path) -> io::Result<()> {
         }),
         transcript: data["transcript_path"].as_str().map(str::to_string),
         model: data["model"]["id"].as_str().map(str::to_string),
-        observed_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64),
+        observed_at: now_millis(),
     };
-    let temporary = usage_file.with_extension(format!("{}.tmp", process::id()));
-    fs::write(&temporary, serde_json::to_vec(&usage)?)?;
-    fs::rename(temporary, usage_file)
+    write_atomic(usage_file, &serde_json::to_vec(&usage)?)
+}
+
+fn write_atomic(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = file.with_extension(format!("{}.tmp", process::id()));
+    fs::write(&temporary, bytes)?;
+    fs::rename(temporary, file)
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+pub fn record_turn(kind: &str, turn_file: &Path) -> io::Result<()> {
+    let working = match kind {
+        "start" => true,
+        "stop" => false,
+        other => return Err(io::Error::new(ErrorKind::InvalidInput, format!("unknown turn kind {other}"))),
+    };
+    write_atomic(turn_file, &serde_json::to_vec(&Turn { working, at: now_millis() })?)
+}
+
+pub fn read_turn(turn_file: &Path) -> Option<Turn> {
+    serde_json::from_slice(&fs::read(turn_file).ok()?).ok()
 }
 
 pub fn read_usage(usage_file: &Path) -> Option<Usage> {
@@ -469,9 +506,12 @@ mod tests {
                 "HARBOR_CONTEXT_FILE",
                 "HARBOR_API_URL",
                 "HARBOR_API_TOKEN",
-                "HARBOR_USAGE_FILE"
+                "HARBOR_USAGE_FILE",
+                "HARBOR_TURN_FILE"
             ]
         );
+        assert!(spec.env.contains(&("HARBOR_TURN_FILE".into(), dir.path().join("turns").join("1234-abcd.json").display().to_string())));
+        assert!(dir.path().join("turns").is_dir());
         assert!(spec.env.contains(&("HARBOR_WORKSPACE_FOLDER".into(), dir.path().join("ws").display().to_string())));
         assert!(spec.env.contains(&("HARBOR_USAGE_FILE".into(), dir.path().join("usage").join("1234-abcd.json").display().to_string())));
         assert!(dir.path().join("usage").is_dir());
@@ -480,6 +520,8 @@ mod tests {
         let settings: Value = serde_json::from_str(&spec.args[6]).unwrap();
         let exe = std::env::current_exe().unwrap().display().to_string().replace('\\', "/");
         assert_eq!(settings["statusLine"]["command"], format!("\"{exe}\" usage-hook"));
+        assert_eq!(settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], format!("\"{exe}\" turn-hook start"));
+        assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], format!("\"{exe}\" turn-hook stop"));
         assert!(spec.env.contains(&("HARBOR_CONTEXT_FILE".into(), briefing_dir.join("README.md").display().to_string())));
         assert!(spec.env.contains(&("HARBOR_API_TOKEN".into(), "secret-token-xyz".into())));
         assert_eq!((spec.cwd, spec.cols, spec.rows), (dir.path().to_path_buf(), 100, 30));
@@ -577,6 +619,61 @@ mod tests {
         }
         let spec = prepare_launch(&input("claude", dir.path(), PathBuf::from("claude"))).unwrap();
         assert!(!spec.env.iter().any(|(key, _)| key == "CLAUDE_CONFIG_DIR"));
+    }
+
+    fn hook(payload: &str, vars: &[(&str, String)]) -> String {
+        let mut out = Vec::new();
+        usage_hook(payload.as_bytes(), &mut out, |key| vars.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone())).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn usage_hook_records_usage_and_runs_status_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("u.json");
+        let shell = shell().program.display().to_string();
+        let payload = r#"{"model":{"id":"opus-test"}}"#;
+        let echo = if cfg!(windows) { "$p = [Console]::In.ReadToEnd() | ConvertFrom-Json; Write-Output \"model=$($p.model.id)\"" } else { "grep -o opus-test | sed 's/^/model=/'" };
+        let vars = [("HARBOR_USAGE_FILE", file.display().to_string()), ("HARBOR_STATUS_SHELL", shell.clone()), ("HARBOR_STATUS_COMMAND", echo.to_string())];
+        assert_eq!(hook(payload, &vars).trim(), "model=opus-test");
+        assert_eq!(read_usage(&file).unwrap().model.as_deref(), Some("opus-test"));
+        assert_eq!(hook(payload, &vars[..1]), "");
+        let default_shell = status_shell().unwrap().display().to_string();
+        assert_eq!(hook(payload, &[("HARBOR_STATUS_SHELL", default_shell), ("HARBOR_STATUS_COMMAND", "echo hi".into())]).trim(), "hi");
+        let started = Instant::now();
+        let sleep = [("HARBOR_STATUS_SHELL", shell), ("HARBOR_STATUS_COMMAND", "sleep 10".to_string())];
+        assert_eq!(hook(payload, &sleep), "");
+        assert!(started.elapsed() < Duration::from_secs(8));
+    }
+
+    #[test]
+    fn prepare_launch_passes_user_status_line_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("settings.json"), r#"{"statusLine":{"type":"command","command":"my-status"}}"#).unwrap();
+        let mut claude = input("claude", dir.path(), PathBuf::from("claude"));
+        claude.profile_dir = Some(profile);
+        let spec = prepare_launch(&claude).unwrap();
+        assert!(spec.env.contains(&("HARBOR_STATUS_COMMAND".into(), "my-status".into())));
+        let shell = spec.env.iter().find(|(key, _)| key == "HARBOR_STATUS_SHELL").unwrap();
+        assert!(Path::new(&shell.1).is_file());
+    }
+
+    #[test]
+    fn record_turn_and_read_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t.json");
+        assert_eq!(read_turn(&file), None);
+        record_turn("start", &file).unwrap();
+        let started = read_turn(&file).unwrap();
+        assert!(started.working && started.at > 1_700_000_000_000);
+        record_turn("stop", &file).unwrap();
+        let stopped = read_turn(&file).unwrap();
+        assert!(!stopped.working && stopped.at >= started.at);
+        assert_eq!(record_turn("pause", &file).err().unwrap().kind(), ErrorKind::InvalidInput);
+        assert_eq!(read_turn(&file), Some(stopped));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
