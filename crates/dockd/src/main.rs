@@ -1198,7 +1198,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
         Some(USAGE_HOOK_ARG) => {
-            let _ = usage_hook(io::stdin(), io::stdout(), |key| env::var(key).ok());
+            let _ = usage_hook(io::stdin(), |key| env::var(key).ok());
             return;
         }
         Some(TURN_HOOK_ARG) => {

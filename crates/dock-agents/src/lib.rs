@@ -1,15 +1,13 @@
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use dock_term::SpawnSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
+    io::{self, ErrorKind, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub mod presence;
@@ -17,8 +15,6 @@ pub mod presence;
 pub mod secret;
 pub mod tokens;
 
-const STATUS_OUTPUT_CAP: u64 = 64000;
-const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const CODEX_TAIL: i64 = 1 << 20;
 
 const APP_NAME: &str = "Agent Harbor";
@@ -323,10 +319,6 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
         env.extend(provider.effort.iter().map(|effort| ("CLAUDE_CODE_EFFORT_LEVEL".to_string(), effort.clone())));
         env.extend(provider.compact_window.iter().map(|window| ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), window.to_string())));
     }
-    let user_status = input.profile_dir.as_deref().filter(|_| input.agent_id == "claude").and_then(user_status_command);
-    if let (Some(command), Some(shell)) = (user_status, status_shell()) {
-        env.extend([("HARBOR_STATUS_COMMAND".into(), command), ("HARBOR_STATUS_SHELL".into(), shell.display().to_string())]);
-    }
     let env_remove = HIDDEN_ENV
         .iter()
         .map(|name| name.to_string())
@@ -496,61 +488,13 @@ fn record_codex_usage(rollout: &Path, model: Option<&str>, usage_file: &Path) ->
     write_atomic(usage_file, &serde_json::to_vec(&usage)?)
 }
 
-pub fn usage_hook(payload: impl Read, mut out: impl Write, env: impl Fn(&str) -> Option<String>) -> io::Result<()> {
+pub fn usage_hook(payload: impl Read, env: impl Fn(&str) -> Option<String>) -> io::Result<()> {
     let mut data = Vec::new();
     payload.take(1 << 20).read_to_end(&mut data)?;
     if let Some(file) = env("HARBOR_USAGE_FILE") {
-        let _ = record_usage(&data[..], Path::new(&file));
-    }
-    if let (Some(shell), Some(command)) = (env("HARBOR_STATUS_SHELL"), env("HARBOR_STATUS_COMMAND")) {
-        out.write_all(&run_status_command(&data, Path::new(&shell), &command)?)?;
+        record_usage(&data[..], Path::new(&file))?;
     }
     Ok(())
-}
-
-fn run_status_command(payload: &[u8], shell: &Path, command: &str) -> io::Result<Vec<u8>> {
-    let posix = shell.file_stem().is_some_and(|stem| stem == "bash" || stem == "sh");
-    let args = if posix {
-        vec!["-c".to_string(), command.to_string()]
-    } else {
-        let utf16: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"].map(str::to_string).into_iter().chain([BASE64.encode(utf16)]).collect()
-    };
-    let mut child = quiet(Command::new(shell).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn()?;
-    let (mut stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
-    let payload = payload.to_vec();
-    thread::spawn(move || stdin.write_all(&payload));
-    let reader = thread::spawn(move || {
-        let mut output = Vec::new();
-        let _ = stdout.take(STATUS_OUTPUT_CAP).read_to_end(&mut output);
-        output
-    });
-    let deadline = Instant::now() + STATUS_TIMEOUT;
-    while child.try_wait()?.is_none() {
-        if Instant::now() > deadline {
-            child.kill()?;
-            child.wait()?;
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    reader.join().map_err(|_| io::Error::other("status output reader failed"))
-}
-
-#[cfg(windows)]
-fn status_shell() -> Option<PathBuf> {
-    let git_bash = which::which("git").ok().and_then(|git| Some(git.parent()?.parent()?.join("bin").join("bash.exe"))).filter(|bash| bash.is_file());
-    git_bash.or_else(|| ["pwsh", "powershell"].iter().find_map(|name| which::which(name).ok()))
-}
-
-#[cfg(not(windows))]
-fn status_shell() -> Option<PathBuf> {
-    which::which("sh").ok()
-}
-
-fn user_status_command(profile_dir: &Path) -> Option<String> {
-    let settings: Value = serde_json::from_slice(&fs::read(profile_dir.join("settings.json")).ok()?).ok()?;
-    settings["statusLine"]["command"].as_str().map(str::to_string)
 }
 
 pub fn record_usage(payload: impl Read, usage_file: &Path) -> io::Result<()> {
@@ -939,43 +883,13 @@ mod tests {
         assert!(!spec.env.iter().any(|(key, _)| key == "CLAUDE_CONFIG_DIR"));
     }
 
-    fn hook(payload: &str, vars: &[(&str, String)]) -> String {
-        let mut out = Vec::new();
-        usage_hook(payload.as_bytes(), &mut out, |key| vars.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone())).unwrap();
-        String::from_utf8(out).unwrap()
-    }
-
     #[test]
-    fn usage_hook_records_usage_and_runs_status_command() {
+    fn usage_hook_records_usage_and_prints_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("u.json");
-        let shell = shell().program.display().to_string();
-        let payload = r#"{"model":{"id":"opus-test"}}"#;
-        let echo = if cfg!(windows) { "$p = [Console]::In.ReadToEnd() | ConvertFrom-Json; Write-Output \"model=$($p.model.id)\"" } else { "grep -o opus-test | sed 's/^/model=/'" };
-        let vars = [("HARBOR_USAGE_FILE", file.display().to_string()), ("HARBOR_STATUS_SHELL", shell.clone()), ("HARBOR_STATUS_COMMAND", echo.to_string())];
-        assert_eq!(hook(payload, &vars).trim(), "model=opus-test");
+        let path = file.display().to_string();
+        usage_hook(r#"{"model":{"id":"opus-test"}}"#.as_bytes(), |key| (key == "HARBOR_USAGE_FILE").then(|| path.clone())).unwrap();
         assert_eq!(read_usage(&file).unwrap().model.as_deref(), Some("opus-test"));
-        assert_eq!(hook(payload, &vars[..1]), "");
-        let default_shell = status_shell().unwrap().display().to_string();
-        assert_eq!(hook(payload, &[("HARBOR_STATUS_SHELL", default_shell), ("HARBOR_STATUS_COMMAND", "echo hi".into())]).trim(), "hi");
-        let started = Instant::now();
-        let sleep = [("HARBOR_STATUS_SHELL", shell), ("HARBOR_STATUS_COMMAND", "sleep 10".to_string())];
-        assert_eq!(hook(payload, &sleep), "");
-        assert!(started.elapsed() < Duration::from_secs(8));
-    }
-
-    #[test]
-    fn prepare_launch_passes_user_status_line_through() {
-        let dir = tempfile::tempdir().unwrap();
-        let profile = dir.path().join("profile");
-        fs::create_dir_all(&profile).unwrap();
-        fs::write(profile.join("settings.json"), r#"{"statusLine":{"type":"command","command":"my-status"}}"#).unwrap();
-        let mut claude = input("claude", dir.path(), PathBuf::from("claude"));
-        claude.profile_dir = Some(profile);
-        let spec = prepare_launch(&claude).unwrap();
-        assert!(spec.env.contains(&("HARBOR_STATUS_COMMAND".into(), "my-status".into())));
-        let shell = spec.env.iter().find(|(key, _)| key == "HARBOR_STATUS_SHELL").unwrap();
-        assert!(Path::new(&shell.1).is_file());
     }
 
     #[test]
