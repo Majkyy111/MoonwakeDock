@@ -27,16 +27,16 @@ Providers in Settings:
 
 ## Footprint
 
-Measured on the development PC; your numbers will differ.
+Measured on 28 November 2026 with the 0.1.0 release build on the development PC (Windows 11). Memory is the working set, CPU is the average over 30 seconds; the shells and agents you start are not counted. Your numbers will differ.
 
 | What | Result |
 |---|---|
 | Size of the exe | 11.2 MB |
-| Idle, window open | about 54 MB for the program, plus about 350 MB for the WebView2 processes that draw the window |
-| Idle, closed to the tray | about 42 MB; WebView2 is released |
-| Each workspace browser | about 310 MB for its first tab, about 55 MB for each further tab |
-| Engine with 20 terminals all streaming output (1,000-line scrollback each) | 6% of one CPU core, 83 MB |
-| Window showing one terminal that streams continuously | about 12 to 16% of one core |
+| Idle, window open | about 56 MB for the program, plus about 380 MB for the six WebView2 processes that draw the window; about 1% of one CPU core |
+| Window showing one terminal that prints 10 lines a second | about 4% of one core and 420 MB for WebView2; the program itself stays under 0.1% |
+| Closed to the tray, the same terminal still printing | about 49 MB; WebView2 is released; under 0.1% of one core |
+| Each workspace browser | about 320 MB for its first tab, about 55 MB for each further tab |
+| Engine with 20 terminals all streaming output (1,000-line scrollback each), measured on an earlier build | 6% of one CPU core, 83 MB |
 
 ## Install
 

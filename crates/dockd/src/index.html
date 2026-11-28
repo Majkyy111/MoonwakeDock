@@ -38,7 +38,20 @@
   select, input:not([type=file]), textarea { background: rgba(0,0,0,.32); border: 0; border-radius: var(--control); padding: 6px 9px; box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow var(--fast), background var(--fast); }
   select:hover, input:not([type=file]):hover, textarea:hover { background: rgba(0,0,0,.42); }
   select:focus, input:focus, textarea:focus { box-shadow: inset 0 0 0 1px var(--accent); outline: none; }
-  option { background: #17181d; }
+  .picker { display: flex; align-items: center; gap: 9px; min-width: 0; text-align: left; border-radius: var(--control); padding: 6px 10px; background: rgba(0,0,0,.32); box-shadow: inset 0 0 0 1px var(--line); }
+  .picker:hover { background: rgba(0,0,0,.42); }
+  .picker span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .picker::after { content: ""; flex: none; width: 6px; height: 6px; margin: 0 1px 3px 0; border: solid var(--text-3); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); transition: transform var(--fast); }
+  .picker[aria-expanded=true] { box-shadow: inset 0 0 0 1px var(--accent); }
+  .picker[aria-expanded=true]::after { transform: translateY(3px) rotate(225deg); }
+  #pick { position: fixed; inset: auto; margin: 0; border: 0; padding: 5px; overflow-y: auto; border-radius: 12px; color: var(--text); background: linear-gradient(160deg, rgba(255,255,255,.11), rgba(255,255,255,.03) 40%, rgba(255,255,255,.05)), #141418; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  #pick:popover-open { display: grid; gap: 1px; animation: rise .14s var(--ease); }
+  .pickRow { display: grid; grid-template-columns: 14px 1fr; gap: 1px 8px; align-items: center; text-align: left; padding: 6px 12px 6px 8px; border-radius: 8px; background: none; box-shadow: none; transition: none; }
+  .pickRow:hover { background: none; }
+  .pickRow.active { background: var(--fill-2); }
+  .pickRow i { grid-row: span 2; color: var(--accent); font-style: normal; font-weight: 700; font-size: 12px; }
+  .pickRow b { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pickRow small { grid-column: 2; color: var(--text-3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .primary { background: #f5f5f7; color: #111114; font-weight: 650; box-shadow: inset 0 1px 0 #fff; }
   .primary:hover { background: #fff; }
   [hidden] { display: none !important; }
@@ -124,8 +137,7 @@
   .tab.focus { box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
   .tab .model { font-size: 10.5px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tab .label { flex: 0 100 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
-  #split { height: 30px; color: var(--text-2); }
-  #split.on { color: #111114; background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); font-weight: 650; }
+  #tabs .picker { height: 30px; border-radius: 999px; padding: 0 12px; color: var(--text-2); background: var(--fill); }
   #win { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px 0 7px; }
   #win button { position: relative; display: grid; place-items: center; width: 13px; height: 13px; padding: 0; color: rgba(0,0,0,.62); background: var(--dot); box-shadow: inset 0 0 0 .5px rgba(0,0,0,.3); filter: saturate(.6) brightness(.78); transition: filter var(--fast), background var(--fast); }
   #win button::before { content: ""; position: absolute; inset: -6px -4px; }
@@ -140,11 +152,20 @@
   html.max #side { border-radius: 0; }
   html.max #tabs { border-radius: 0 0 0 14px; }
   html.max #send { border-radius: 14px 0 0 0; }
-  html.max #panes > :nth-last-child(1 of :not([hidden])) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-  #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: var(--gap); }
-  #panes.two { grid-template-columns: 1fr 1fr; }
-  #panes.roomy { grid-template-columns: 1fr clamp(300px, 22vw, 400px); }
-  #board { display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 12px 10px; overflow-y: auto; }
+  html.max #panes:not(:has(#board:not([hidden]))) .pane.edge, html.max #board { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  #panes { flex: 1; min-height: 0; display: flex; gap: var(--gap); }
+  #grid { position: relative; flex: 1; min-width: 0; min-height: 0; display: grid; gap: var(--gap); }
+  .gutter { position: absolute; z-index: 3; border-radius: 999px; transition: background var(--fast); }
+  .gutter::before { content: ""; position: absolute; inset: -3px; }
+  .gutter.cols { cursor: col-resize; }
+  .gutter.rows { cursor: row-resize; }
+  .gutter:hover, .gutter.on { background: color-mix(in srgb, var(--accent) 50%, transparent); }
+  #dropMark { position: absolute; z-index: 4; pointer-events: none; border-radius: var(--panel); background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 0 0 0 2px var(--accent); transition: left .12s var(--ease), top .12s var(--ease), width .12s var(--ease), height .12s var(--ease); }
+  .pane.moving { opacity: .4; }
+  #grid.many .bar { cursor: grab; }
+  .bar .zoom svg { width: 11px; height: 11px; vertical-align: -1px; }
+  .tab .plus { font-size: 15px; }
+  #board { flex: none; width: clamp(300px, 22vw, 400px); display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 12px 10px; overflow-y: auto; }
   #board h4 { margin: 4px 6px 2px; }
   .tile { display: grid; gap: 3px; padding: 9px 11px; border-radius: var(--control); background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; transition: background var(--fast), box-shadow var(--fast); }
   .tile:hover, .tile:focus-visible { background: var(--fill); }
@@ -156,14 +177,15 @@
   .tile small.needs { color: var(--alarm); font-weight: 650; }
   .tile.mail p { margin: 0; color: var(--text-2); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .pane { container-type: inline-size; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--panel); background: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 30px 60px -30px #000; transition: box-shadow var(--fast); }
-  #panes.two .pane:not(.focus) .bar > :not(.needs) { opacity: .62; transition: opacity var(--fast); }
-  #panes.two .pane .host { transition: opacity var(--fast); }
-  #panes.two .pane:not(.focus) .host { opacity: .7; }
-  #panes.two .pane.focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent), 0 30px 60px -28px #000; }
+  #grid.many .pane:not(.focus) .bar > :not(.needs) { opacity: .62; transition: opacity var(--fast); }
+  #grid.many .pane .host { transition: opacity var(--fast); }
+  #grid.many .pane:not(.focus) .host { opacity: .7; }
+  #grid.many .pane.focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent), 0 30px 60px -28px #000; }
   .bar { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; min-height: 36px; white-space: nowrap; background: linear-gradient(rgba(255,255,255,.085), rgba(255,255,255,.035)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 -1px 0 var(--line); }
   .bar b { font-size: 13.5px; font-weight: 650; flex: 0 1 auto; min-width: 48px; max-width: 38%; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.01em; cursor: text; }
   @container (max-width: 620px) { .bar .fact { display: none; } }
   @container (max-width: 470px) { .bar .folder { visibility: hidden; } .bar .where { display: none; } }
+  @container (max-width: 340px) { .bar .state, .bar .via { display: none; } }
   .bar .model.short { display: none; }
   @container (max-width: 470px) { .bar .model.full { display: none; } .bar .model.short { display: inline; } }
   .bar .model { font-size: 13px; font-weight: 700; padding: 2px 10px; color: color-mix(in srgb, var(--accent) 30%, #fff); background: color-mix(in srgb, var(--accent) 26%, transparent); }
@@ -173,7 +195,7 @@
   .bar .state.working { background: rgba(243,198,119,.16); color: var(--busy); }
   .bar .state.waiting { background: rgba(143,211,168,.16); color: var(--ok); }
   .bar .state.needs { background: var(--alarm); color: #fff; box-shadow: 0 0 12px color-mix(in srgb, var(--alarm) 55%, transparent); }
-  .pane.asks, #panes.two .pane.asks { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--alarm) 75%, transparent), 0 0 0 4px color-mix(in srgb, var(--alarm) 14%, transparent), 0 30px 60px -28px #000; }
+  .pane.asks, #grid.many .pane.asks { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--alarm) 75%, transparent), 0 0 0 4px color-mix(in srgb, var(--alarm) 14%, transparent), 0 30px 60px -28px #000; }
   .bar .rename { flex: none; width: 190px; height: 24px; padding: 2px 7px; font-weight: 650; user-select: text; }
   .bar .hint { flex: none; color: var(--accent); font-size: 12px; }
   .hot { color: var(--busy) !important; }
@@ -191,7 +213,7 @@
 
   #send { display: flex; gap: 8px; align-items: flex-end; padding: 8px; border-radius: 14px; }
   #send textarea { flex: 1; resize: none; height: 32px; max-height: 140px; font: 13px var(--mono); user-select: text; }
-  #send select { height: 32px; max-width: 210px; }
+  #send .picker { height: 32px; max-width: 230px; }
   #send button { height: 32px; padding: 0 18px; }
 
   #note { position: fixed; inset: auto auto 72px 50%; margin: 0; border: 0; transform: translateX(-50%); z-index: 8; padding: 8px 16px; border-radius: 999px; color: var(--needs); animation: rise .2s var(--ease); }
@@ -288,7 +310,13 @@
   </div>
 </aside>
 <main>
-  <div id="tabs" class="glass"><div id="tabList"></div><button id="split" title="Two terminals side by side (Alt+\)">Split</button>
+  <div id="tabs" class="glass"><div id="tabList"></div><select id="arrange" title="How the terminals are arranged (Alt+\)">
+      <option value="auto" data-note="Arranges itself by how many are open">Auto</option>
+      <option value="columns" data-note="All side by side">Columns</option>
+      <option value="rows" data-note="All stacked">Rows</option>
+      <option value="grid" data-note="An even grid">Grid</option>
+      <option value="focus" data-note="The focused one large, the rest in a strip">Focus</option>
+    </select>
     <div id="win" hidden>
       <button data-do="minimize" title="Minimise"><svg viewBox="0 0 13 13"><path d="M3.2 6.5h6.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
       <button data-do="maximize" title="Maximise"><svg viewBox="0 0 13 13"><path d="M3.8 3.8h4.4L3.8 8.2zM9.2 9.2H4.8l4.4-4.4z" fill="currentColor"/></svg></button>
@@ -296,24 +324,24 @@
     </div>
   </div>
   <div id="panes">
-    <section class="pane focus" data-pane="0"><div class="bar"></div><div class="host"></div></section>
-    <section class="pane" data-pane="1" hidden><div class="bar"></div><div class="host"></div></section>
+    <div id="grid"><section class="pane edge" id="empty"><div class="bar"></div><div class="host"></div></section><div id="dropMark" hidden></div></div>
     <aside id="board" class="glass" hidden></aside>
   </div>
   <form id="send" class="glass">
     <select id="to" title="Who gets it (Alt+P)"></select>
     <select id="how" title="How it is delivered">
-      <option value="prompt:when-idle">Prompt when idle</option>
-      <option value="prompt:now">Prompt now</option>
-      <option value="message:now">Message now (interrupts)</option>
-      <option value="message:when-idle">Message when idle</option>
-      <option value="message:inbox">Message to its inbox</option>
+      <option value="prompt:when-idle" data-note="Typed in when it finishes what it is doing">Prompt when idle</option>
+      <option value="prompt:now" data-note="Typed in right away">Prompt now</option>
+      <option value="message:now" data-note="A message that interrupts it">Message now (interrupts)</option>
+      <option value="message:when-idle" data-note="A message it gets when it is idle">Message when idle</option>
+      <option value="message:inbox" data-note="Waits in its inbox until it checks">Message to its inbox</option>
     </select>
     <textarea id="text" placeholder="Prompt or message (Enter sends)" title="Enter sends, Shift+Enter adds a line"></textarea>
     <button id="go" class="primary">Send</button>
   </form>
 </main>
 <div id="note" class="glass" popover="manual"></div>
+<div id="pick" class="glass" popover="manual"></div>
 <aside id="drawer" class="glass" hidden>
   <h4><span>Inbox</span><button class="x" id="drawerClose" title="Close (Esc)">×</button></h4>
   <div class="list" id="inboxList"></div>
@@ -332,7 +360,7 @@
       <select id="runOn"></select>
     </label>
     <label>Model
-      <input id="model" list="models" placeholder="default" autocomplete="off">
+      <input id="model" placeholder="default" autocomplete="off" spellcheck="false">
       <datalist id="models"></datalist>
     </label>
     <label>System prompt (replaces the default)
@@ -388,6 +416,8 @@ const CLEAR_KEYS = ["\x0b", "\x15"], CLEAR_ROUNDS = 30, CLEAR_GAP_MS = 6;
 const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you", ended: "ended" };
 const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
 const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920, LOCAL = "", ANSWER_MS = 8000, RETRY_OFFLINE_MS = 10000, ENDED_SHOWN = 40, EARLY_KEYS = 256, REPLAY_FRAMES = 2, REPLAY_LIMIT_MS = 3000, CURSOR_REPORT = /\x1b\[\d+;\d+R/g, TERMINAL_REPLY = /^(\x1b\[[?>]?[\d;]*[Rc]|\x1b\[[IO])+$/, ROOMY_WIDTH = 1500;
+const MAX_TILES = 9, TILE_MIN_W = 300, TILE_MIN_H = 150, EDGE_DROP = 48;
+const ZOOM_ICON = '<svg viewBox="0 0 12 12"><path d="M7 1.5h3.5V5M5 10.5H1.5V7M10.5 1.5 7 5M1.5 10.5 5 7" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 const BROWSER_MS = 5000, GLOBE = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2 8h12M8 2c2.4 2 2.4 10 0 12M8 2c-2.4 2-2.4 10 0 12" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 const MASK = "••••••", SECRET_PARTS = ["env", "headers"];
 const token = new URLSearchParams(location.search).get("token") || localStorage.getItem("dockToken") || prompt("MoonwakeDock token");
@@ -397,7 +427,9 @@ const machines = new Map([[LOCAL, blank(LOCAL, "This PC", "", token)]]);
 let here = localStorage.getItem("dockMachine") || LOCAL;
 const at = () => machines.get(here) || machines.get(LOCAL);
 const saved = JSON.parse(localStorage.getItem("dockLayout") || "{}");
-let tabs = saved.tabs || [], panes = saved.panes || [null, null], split = !!saved.split, focus = saved.split && saved.focus === 1 ? 1 : 0;
+let tabs = saved.tabs || [], tiles = saved.tiles || (saved.panes || []).filter(Boolean), focus = saved.focus || 0, arrange = saved.arrange || "auto", zoomed = saved.zoomed || null, custom = saved.custom || {};
+let arranged = { plan: { cols: 1, rows: 1, slots: [] }, order: [], key: "", reading: [] }, sizing = false;
+const tileFrames = new Map();
 let inbox = JSON.parse(localStorage.getItem("dockInbox") || "[]"), inboxSeen = Number(localStorage.getItem("dockInboxSeen") || 0);
 const open = new Map(), lastState = new Map(), unfolded = new Set();
 let drawn = "", renaming = null;
@@ -405,6 +437,68 @@ let look = JSON.parse(localStorage.getItem("dockLook") || "{}");
 
 const node = (tag, className, text) => { const made = document.createElement(tag); if (className) made.className = className; if (text != null) made.textContent = text; return made; };
 const button = (label, run, className = "") => Object.assign(node("button", className, label), { type: "button", onclick: run });
+const option = (label, value, note) => { const made = new Option(label, value); if (note) made.dataset.note = note; return made; };
+let picking = null;
+function closePick() {
+  if (!picking) return;
+  picking.anchor.setAttribute("aria-expanded", "false");
+  picking = null;
+  $("pick").hidePopover();
+}
+function markPick(index) {
+  picking.active = index;
+  [...$("pick").children].forEach((row, at) => row.classList.toggle("active", at === index));
+  $("pick").children[index]?.scrollIntoView({ block: "nearest" });
+}
+function pickFrom(anchor, items, current, choose) {
+  const box = $("pick"), edge = anchor.getBoundingClientRect();
+  if (!items.length) return closePick();
+  box.replaceChildren(...items.map((item, index) => {
+    const row = Object.assign(node("button", "pickRow"), { type: "button", tabIndex: -1, onclick: () => { closePick(); choose(item.value); } });
+    row.append(node("i", "", item.value === current ? "\u2713" : ""), node("b", "", item.label));
+    if (item.note) row.append(node("small", "", item.note));
+    row.onpointerdown = (event) => event.preventDefault();
+    row.onpointermove = () => markPick(index);
+    return row;
+  }));
+  const host = anchor.closest("dialog") || document.body;
+  if (box.parentNode !== host) { if (box.matches(":popover-open")) box.hidePopover(); host.append(box); }
+  if (!box.matches(":popover-open")) box.showPopover();
+  const below = innerHeight - edge.bottom - 12, above = edge.top - 12, room = below >= Math.min(box.scrollHeight, 320) || below >= above ? below : above;
+  Object.assign(box.style, { left: `${Math.min(edge.left, innerWidth - Math.max(edge.width, box.offsetWidth) - 8)}px`, minWidth: `${edge.width}px`, maxHeight: `${Math.min(320, room)}px` });
+  box.style.top = `${room === below ? edge.bottom + 4 : edge.top - 4 - Math.min(box.scrollHeight, room)}px`;
+  if (picking?.anchor && picking.anchor !== anchor) picking.anchor.setAttribute("aria-expanded", "false");
+  picking = { anchor, items, choose, active: -1 };
+  anchor.setAttribute("aria-expanded", "true");
+  markPick(items.findIndex((item) => item.value === current));
+}
+function pickKeys(event, anchor) {
+  if (picking?.anchor !== anchor) return false;
+  const { items, active, choose } = picking;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") markPick((active + (event.key === "ArrowDown" ? 1 : items.length - 1) + (active < 0 && event.key === "ArrowUp" ? 1 : 0)) % items.length);
+  else if (event.key === "Enter" && active >= 0) { closePick(); choose(items[active].value); }
+  else if (event.key === "Escape") closePick();
+  else { if (event.key === "Tab") closePick(); return false; }
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}
+function styled(select) {
+  const face = Object.assign(node("button", "picker"), { type: "button", title: select.title });
+  const { get, set } = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+  const draw = () => face.replaceChildren(node("span", "", select.selectedOptions[0]?.text || ""));
+  const items = () => [...select.options].map((one) => ({ value: one.value, label: one.text, note: one.dataset.note }));
+  Object.defineProperty(select, "value", { get() { return get.call(this); }, set(value) { set.call(this, value); draw(); } });
+  new MutationObserver(draw).observe(select, { childList: true, subtree: true, characterData: true });
+  select.addEventListener("change", draw);
+  face.setAttribute("aria-expanded", "false");
+  face.onclick = () => (picking?.anchor === face ? closePick() : pickFrom(face, items(), select.value, (value) => { select.value = value; select.dispatchEvent(new Event("change")); }));
+  face.onkeydown = (event) => { if (!pickKeys(event, face) && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); face.click(); } };
+  select.hidden = true;
+  select.after(face);
+  draw();
+}
+const styleSelects = (root) => root.querySelectorAll("select:not([hidden])").forEach(styled);
 const note = (text) => {
   const box = $("note");
   if (box.matches(":popover-open")) box.hidePopover();
@@ -456,8 +550,8 @@ const modelOf = (session) => session.model || session.agentId;
 const shortModel = (session) => modelOf(session).replace(/^claude-/, "");
 const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const day = (seconds) => new Date(seconds * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
-const remember = () => localStorage.setItem("dockLayout", JSON.stringify({ tabs, panes, split, focus }));
-const aim = (index) => { if (focus === index) return; focus = index; remember(); drawChrome(); };
+const remember = () => localStorage.setItem("dockLayout", JSON.stringify({ tabs, tiles, focus, arrange, zoomed, custom }));
+const aim = (index) => { if (index < 0 || focus === index) return; focus = index; if (arrange === "focus" && !zoomed) layout(); else { remember(); drawChrome(); } };
 const changed = (session) => lastState.has(session.sessionId) && lastState.get(session.sessionId) !== stateOf(session);
 
 function copy(term) {
@@ -530,7 +624,7 @@ function attach(id) {
     one.socket = socket;
   };
   term.onData(send);
-  term.onResize(({ cols, rows }) => one.socket?.readyState === 1 && one.socket.send(JSON.stringify({ cols, rows })));
+  term.onResize(({ cols, rows }) => !sizing && one.socket?.readyState === 1 && one.socket.send(JSON.stringify({ cols, rows })));
   term.attachCustomWheelEventHandler((event) => {
     term.scrollLines(Math.sign(event.deltaY) * Math.max(1, Math.round(Math.abs(event.deltaY) / 40)));
     return false;
@@ -551,58 +645,172 @@ function attach(id) {
     if (term.hasSelection()) copy(term);
     else if (one.socket) navigator.clipboard.readText().then((text) => text && term.paste(text)).catch(() => note("Paste was blocked; use Ctrl+V"));
   });
-  el.addEventListener("focusin", () => { const pane = panes.indexOf(id); if (pane >= 0) aim(pane); });
+  el.addEventListener("focusin", () => aim(tiles.indexOf(id)));
   one.connect();
   open.set(id, one);
   return one;
 }
 
-function show(id, pane = focus) {
+function show(id, how = "add") {
   if (!tabs.includes(id)) tabs.push(id);
-  if (split && panes[pane] && !panes[1 - pane] && !panes.includes(id)) pane = 1 - pane;
-  const other = 1 - pane;
-  if (panes[other] === id) panes[other] = panes[pane];
-  panes[pane] = id;
-  focus = pane;
+  if (!tiles.includes(id)) {
+    const why = tiles.length >= MAX_TILES ? `At most ${MAX_TILES} terminals fit on screen` : !fits(tiles.length + 1) ? "Another terminal would be too small at this window size" : "";
+    if (how === "tile" && why) return note(`${why}; close one first`);
+    if ((how === "swap" && tiles.length) || why) { if (how === "add") note(`${why}, so it took the focused tile`); tiles[focus] = id; } else tiles.push(id);
+  }
+  focus = tiles.indexOf(id);
+  if (zoomed) zoomed = id;
   layout();
   open.get(id)?.term.focus();
 }
+const zoom = (id) => { zoomed = zoomed === id ? null : id; focus = tiles.indexOf(id); layout(); open.get(id)?.term.focus(); };
 
 function closeTab(id) {
-  const one = open.get(id);
-  if (one) { one.socket?.close(); one.term.dispose(); one.el.remove(); open.delete(id); }
   tabs = tabs.filter((tab) => tab !== id);
-  panes = panes.map((shown) => (shown === id ? tabs.find((tab) => !panes.includes(tab)) || null : shown));
   layout();
+}
+
+function release(id) {
+  const one = open.get(id);
+  if (one) { one.socket?.close(); one.term.dispose(); open.delete(id); }
+}
+
+const even = (count, big) => Array.from({ length: count }, (_, index) => (big && index === 0 ? 3 : 1));
+const track = (weights) => weights.map((weight) => `minmax(0, ${weight}fr)`).join(" ");
+const rowsOf = (count, cols, rows) => ({ cols, rows, slots: Array.from({ length: count }, (_, index) => [index % cols + 1, index === count - 1 ? cols - index % cols : 1, Math.floor(index / cols) + 1, 1]) });
+function arrangement(count, wide) {
+  const turn = (plan) => (wide ? plan : { cols: plan.rows, rows: plan.cols, big: plan.big && "rows", slots: plan.slots.map(([col, cols, row, rows]) => [row, rows, col, cols]) });
+  if (count < 2) return rowsOf(1, 1, 1);
+  if (arrange === "columns") return rowsOf(count, count, 1);
+  if (arrange === "rows") return rowsOf(count, 1, count);
+  if (arrange === "focus") return turn({ cols: 2, rows: count - 1, big: "cols", slots: [[1, 1, 1, count - 1], ...Array.from({ length: count - 1 }, (_, index) => [2, 1, index + 1, 1])] });
+  if (arrange === "grid") { const side = Math.ceil(Math.sqrt(count)); return turn(rowsOf(count, side, Math.ceil(count / side))); }
+  if (count === 3) return turn({ cols: 2, rows: 2, slots: [[1, 1, 1, 2], [2, 1, 1, 1], [2, 1, 2, 1]] });
+  return turn(rowsOf(count, ...(count === 2 ? [2, 1] : count === 4 ? [2, 2] : count <= 6 ? [3, 2] : [3, 3])));
+}
+function fits(count) {
+  const grid = $("grid"), gap = parseFloat(getComputedStyle(grid).columnGap), plan = arrangement(count, grid.clientWidth >= grid.clientHeight);
+  const least = (total, weights) => ((total - gap * (weights.length - 1)) * Math.min(...weights)) / weights.reduce((sum, weight) => sum + weight, 0);
+  return count <= MAX_TILES && least(grid.clientWidth, even(plan.cols, plan.big === "cols")) >= TILE_MIN_W && least(grid.clientHeight, even(plan.rows, plan.big === "rows")) >= TILE_MIN_H;
+}
+function tileFrame(id) {
+  if (tileFrames.has(id)) return tileFrames.get(id);
+  const frame = node("section", "pane"), bar = node("div", "bar");
+  frame.append(bar, node("div", "host"));
+  frame.addEventListener("pointerdown", () => aim(tiles.indexOf(id)));
+  bar.addEventListener("pointerdown", (event) => moveFrom(event, id));
+  bar.addEventListener("dblclick", (event) => { if (!event.target.closest("button, input, b")) zoom(id); });
+  tileFrames.set(id, frame);
+  $("grid").append(frame);
+  return frame;
 }
 
 function layout() {
   tabs = tabs.filter(byId);
-  panes = panes.map((id) => (tabs.includes(id) ? id : null));
-  if (!split) { panes = [panes[focus] || panes[0] || panes[1], null]; focus = 0; }
-  $("panes").classList.toggle("two", split);
-  $("split").classList.toggle("on", split);
-  document.querySelectorAll(".pane").forEach((pane, index) => {
-    pane.hidden = index === 1 && !split;
-    const host = pane.querySelector(".host"), id = panes[index];
-    const one = id && attach(id);
-    for (const child of [...host.children]) if (child !== one?.el) (child.classList.contains("term") ? $("park") : document.createDocumentFragment()).append(child);
-    if (one && one.el.parentNode !== host) host.append(one.el);
-    if (!one) { const empty = node("div", "blank"); empty.append(node("b", "", "No terminal here yet"), node("p", "", "Pick a session on the left or a tab above."), keyRows(KEYS.Anywhere.filter((row) => row[3]))); host.append(empty); }
+  tiles = tiles.filter((id, index) => tabs.includes(id) && tiles.indexOf(id) === index).slice(0, MAX_TILES);
+  if (!tiles.length && tabs.length) tiles = [tabs.at(-1)];
+  focus = Math.max(0, Math.min(focus, tiles.length - 1));
+  if (!tiles.includes(zoomed)) zoomed = null;
+  const grid = $("grid"), shown = zoomed ? [zoomed] : tiles, wide = grid.clientWidth >= grid.clientHeight, plan = arrangement(shown.length, wide);
+  const order = arrange === "focus" && !zoomed && tiles.length > 1 ? [tiles[focus], ...tiles.filter((_, index) => index !== focus)] : shown;
+  const key = `${zoomed ? "zoom" : arrange}:${shown.length}:${wide ? "wide" : "tall"}`, sizes = custom[key] || {};
+  grid.style.gridTemplateColumns = track(sizes.cols || even(plan.cols, plan.big === "cols"));
+  grid.style.gridTemplateRows = track(sizes.rows || even(plan.rows, plan.big === "rows"));
+  for (const [id, frame] of tileFrames) if (!shown.includes(id)) { frame.remove(); tileFrames.delete(id); release(id); }
+  order.forEach((id, index) => {
+    const [col, cols, row, rows] = plan.slots[index], frame = tileFrame(id), one = attach(id);
+    frame.style.gridArea = `${row} / ${col} / span ${rows} / span ${cols}`;
+    frame.classList.toggle("edge", col + cols > plan.cols);
+    if (one.el.parentNode !== frame.lastChild) frame.lastChild.append(one.el);
   });
-  for (const [id, one] of open) if (!panes.includes(id)) $("park").append(one.el);
+  $("empty").hidden = shown.length > 0;
+  grid.classList.toggle("many", shown.length > 1);
+  arranged = { plan, order, key, wide, reading: order.map((id, index) => [id, plan.slots[index]]).sort(([, a], [, b]) => a[2] - b[2] || a[0] - b[0]).map(([id]) => id) };
   remember();
   drawChrome();
-  requestAnimationFrame(refit);
+  requestAnimationFrame(() => { refit(); gutters(); });
 }
 
 function refit() {
-  for (const id of panes) {
-    const one = id && open.get(id);
-    if (!one || !one.el.offsetWidth) continue;
+  for (const one of open.values()) {
+    if (!one.el.offsetWidth) continue;
     one.fit.fit();
-    if (one.socket?.readyState === 1) one.socket.send(JSON.stringify({ cols: one.term.cols, rows: one.term.rows }));
+    if (!sizing && one.socket?.readyState === 1) one.socket.send(JSON.stringify({ cols: one.term.cols, rows: one.term.rows }));
   }
+}
+
+function gutters() {
+  const grid = $("grid"), box = grid.getBoundingClientRect(), gap = parseFloat(getComputedStyle(grid).columnGap), { plan, order } = arranged;
+  grid.querySelectorAll(".gutter").forEach((one) => one.remove());
+  for (const axis of ["cols", "rows"]) for (let line = 1; line < plan[axis]; line++) {
+    const edges = order.filter((_, index) => { const [col, cols, row, rows] = plan.slots[index]; return (axis === "cols" ? col + cols : row + rows) - 1 === line; }).map((id) => tileFrames.get(id).getBoundingClientRect());
+    if (!edges.length) continue;
+    const low = (side) => Math.min(...edges.map((one) => one[side])), high = (side) => Math.max(...edges.map((one) => one[side])), handle = node("div", "gutter " + axis);
+    Object.assign(handle.style, axis === "cols"
+      ? { left: `${high("right") - box.left}px`, top: `${low("top") - box.top}px`, width: `${gap}px`, height: `${high("bottom") - low("top")}px` }
+      : { top: `${high("bottom") - box.top}px`, left: `${low("left") - box.left}px`, height: `${gap}px`, width: `${high("right") - low("left")}px` });
+    handle.title = "Drag to resize; double-click to make them even";
+    handle.onpointerdown = (event) => resizeFrom(event, axis, line);
+    handle.ondblclick = () => { delete custom[arranged.key]; layout(); };
+    grid.append(handle);
+  }
+}
+
+function resizeFrom(event, axis, line) {
+  event.preventDefault();
+  const grid = $("grid"), handle = event.currentTarget, style = axis === "cols" ? "gridTemplateColumns" : "gridTemplateRows", side = axis === "cols" ? "left" : "top", along = (point) => (axis === "cols" ? point.clientX : point.clientY);
+  const sizes = getComputedStyle(grid)[style].split(" ").map(parseFloat), start = along(event), first = sizes[line - 1], pair = first + sizes[line], origin = parseFloat(handle.style[side]);
+  const least = Math.min(axis === "cols" ? TILE_MIN_W : TILE_MIN_H, pair / 2);
+  let queued = false, moved = false;
+  sizing = true;
+  handle.classList.add("on");
+  handle.setPointerCapture(event.pointerId);
+  handle.onpointermove = (move) => {
+    sizes[line - 1] = Math.min(Math.max(first + along(move) - start, least), pair - least);
+    sizes[line] = pair - sizes[line - 1];
+    moved = true;
+    grid.style[style] = track(sizes);
+    handle.style[side] = `${origin + sizes[line - 1] - first}px`;
+    if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; refit(); }); }
+  };
+  handle.onpointerup = handle.onpointercancel = () => {
+    handle.onpointermove = handle.onpointerup = handle.onpointercancel = null;
+    sizing = false;
+    handle.classList.remove("on");
+    if (!moved) return;
+    custom[arranged.key] = { ...custom[arranged.key], [axis]: sizes.map(Math.round) };
+    remember();
+    refit();
+    gutters();
+  };
+}
+
+function moveFrom(event, id) {
+  if (event.button !== 0 || event.target.closest("button, input") || tiles.length < 2 || zoomed) return;
+  const grid = $("grid"), mark = $("dropMark"), startX = event.clientX, startY = event.clientY;
+  let target = null;
+  const place = (rect) => { mark.hidden = !rect; if (rect) Object.assign(mark.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` }); };
+  const follow = (point) => {
+    if (!target && Math.hypot(point.clientX - startX, point.clientY - startY) < 6) return;
+    tileFrames.get(id).classList.add("moving");
+    const box = grid.getBoundingClientRect(), x = point.clientX - box.left, y = point.clientY - box.top;
+    const edge = x < EDGE_DROP ? "left" : x > box.width - EDGE_DROP ? "right" : y < EDGE_DROP ? "top" : y > box.height - EDGE_DROP ? "bottom" : null;
+    const over = !edge && [...tileFrames].find(([other, frame]) => { const rect = frame.getBoundingClientRect(); return other !== id && point.clientX >= rect.left && point.clientX <= rect.right && point.clientY >= rect.top && point.clientY <= rect.bottom; })?.[0];
+    target = { edge, over };
+    if (edge) place({ left: edge === "right" ? box.width * 0.75 : 0, top: edge === "bottom" ? box.height * 0.75 : 0, width: edge === "left" || edge === "right" ? box.width * 0.25 : box.width, height: edge === "top" || edge === "bottom" ? box.height * 0.25 : box.height });
+    else if (over) { const rect = tileFrames.get(over).getBoundingClientRect(); place({ left: rect.left - box.left, top: rect.top - box.top, width: rect.width, height: rect.height }); }
+    else place(null);
+  };
+  const done = () => {
+    removeEventListener("pointermove", follow);
+    removeEventListener("pointerup", done);
+    place(null);
+    tileFrames.get(id)?.classList.remove("moving");
+    if (target?.over) { const from = tiles.indexOf(id), to = tiles.indexOf(target.over); [tiles[from], tiles[to]] = [tiles[to], tiles[from]]; focus = to; layout(); }
+    else if (target?.edge) { tiles = tiles.filter((tile) => tile !== id); if (target.edge === "left" || target.edge === "top") tiles.unshift(id); else tiles.push(id); focus = tiles.indexOf(id); layout(); }
+  };
+  addEventListener("pointermove", follow);
+  addEventListener("pointerup", done);
 }
 
 function rename(session, label) {
@@ -622,14 +830,14 @@ function rename(session, label) {
 }
 
 function bars(animate) {
-  document.querySelectorAll(".pane").forEach((pane, index) => {
-    const session = byId(panes[index]);
-    pane.classList.toggle("focus", index === focus);
+  for (const [id, pane] of tileFrames) {
+    const session = byId(id);
+    pane.classList.toggle("focus", tiles.indexOf(id) === focus);
     pane.classList.toggle("asks", !!session?.live && !!session.needsUser);
-    if (renaming && renaming === panes[index]) return;
-    const bar = pane.querySelector(".bar");
+    if (renaming === id) continue;
+    const bar = pane.firstChild;
     bar.replaceChildren();
-    if (!session) return;
+    if (!session) continue;
     const state = stateOf(session), context = session.usage?.context?.used_percentage, machine = homeOf(session);
     const label = Object.assign(node("b", "", session.name), { title: session.live ? "Double-click to rename" : session.name });
     if (session.live) label.ondblclick = () => rename(session, label);
@@ -642,13 +850,14 @@ function bars(animate) {
     if (!session.live && session.endedReason) bar.append(Object.assign(node("span", "fact", session.endedReason), { title: session.endedReason }));
     if (open.get(session.sessionId)?.selected) bar.append(node("span", "hint", "prompt selected: Backspace clears it"));
     if (!session.live) bar.append(button("Resume", guard(() => resume(session)), "primary"));
+    if (tiles.length > 1) bar.append(Object.assign(button("", () => zoom(id), "x zoom"), { innerHTML: ZOOM_ICON, title: zoomed ? "Back to all tiles (or double-click the bar)" : "Show only this terminal (or double-click the bar)" }));
     bar.append(Object.assign(button("×", guard(() => endSession(session)), "x"), { title: session.live ? "End this session" : "Delete this session and its history" }));
-  });
+  }
 }
 
 const press = (made, run, title) => Object.assign(made, { title, tabIndex: 0, onclick: run, onkeydown: (event) => { if (event.key === "Enter") run(); } });
 function sessionRow(session) {
-  const state = stateOf(session), row = node("div", "row" + (panes.includes(session.sessionId) ? " open" : "") + (session.live ? "" : " ended")), name = node("span", "name", session.name);
+  const state = stateOf(session), row = node("div", "row" + (tiles.includes(session.sessionId) ? " open" : "") + (session.live ? "" : " ended")), name = node("span", "name", session.name);
   if (!session.live && session.endedReason) name.append(node("small", "", session.endedReason));
   const end = Object.assign(button("×", guard((event) => { event.stopPropagation(); return endSession(session); }), "x"), { title: session.live ? "End this session" : "Delete this session and its history" });
   row.append(node("span", "dot " + state + (changed(session) ? " flip" : "")), name, node("span", "model", session.live ? shortModel(session) : day(session.endedAt || session.createdAt)), ...(session.live && session.providerName ? [node("span", "via", session.providerName)] : []), end);
@@ -716,14 +925,15 @@ function drawChrome() {
   tabs.forEach((id, index) => {
     const session = byId(id);
     if (!session) return;
-    const tab = node("button", "tab" + (panes.includes(id) ? " shown" : "") + (panes[focus] === id ? " focus" : "")), close = node("span", "x", "×");
-    tab.title = `Alt+${index + 1}`;
+    const tiled = tiles.includes(id), tab = node("button", "tab" + (tiled ? " shown" : "") + (tiles[focus] === id ? " focus" : "")), close = node("span", "x", "×");
+    tab.title = tiled ? "On screen" : `Click to show it in the focused tile${index < 9 ? ` (Alt+${index + 1} with one tile)` : ""}`;
     close.title = session.live ? "Close the tab (the session keeps running)" : "Close the tab";
     close.onclick = (event) => { event.stopPropagation(); closeTab(id); };
     tab.append(node("span", "dot " + stateOf(session) + (changed(session) ? " flip" : "")), node("span", "label", session.name), node("span", "model", shortModel(session)));
     if (session.machine !== LOCAL) tab.append(node("span", "where", homeOf(session).name));
+    if (!tiled && tiles.length) tab.append(Object.assign(node("span", "x plus", "+"), { title: "Add it as another tile", onclick: (event) => { event.stopPropagation(); show(id, "tile"); } }));
     tab.append(close);
-    tab.onclick = () => show(id);
+    tab.onclick = () => show(id, "swap");
     list.append(tab);
   });
   bars(true);
@@ -733,17 +943,16 @@ function drawChrome() {
   flag.hidden = !asking.length;
   flag.textContent = asking.length === 1 ? `${asking[0].name} needs you` : `${asking.length} sessions need you`;
   flag.onclick = () => show(asking[0].sessionId);
-  const to = $("to"), wanted = to.value, focused = byId(panes[focus]);
-  to.replaceChildren(new Option(`Focused: ${focused?.live ? focused.name : "none"}`, ""), ...live.map((one) => new Option(`${one.name} (${[one.workspaceName, one.machine !== LOCAL && homeOf(one).name].filter(Boolean).join(", ")})`, one.sessionId)));
+  const to = $("to"), wanted = to.value, focused = byId(tiles[focus]);
+  to.replaceChildren(option(`Focused: ${focused?.live ? focused.name : "none"}`, "", "The terminal you clicked last"), ...live.map((one) => option(one.name, one.sessionId, [one.workspaceName, one.machine !== LOCAL ? homeOf(one).name : "this PC"].filter(Boolean).join(" \u00b7 "))));
   to.value = live.some((one) => one.sessionId === wanted) ? wanted : "";
   usageCard();
   board();
 }
 
 function board() {
-  const others = everyone().filter((one) => one.live && !panes.includes(one.sessionId)).sort((a, b) => !!b.needsUser - !!a.needsUser), roomy = !split && innerWidth >= ROOMY_WIDTH && (others.length > 0 || inbox.length > 0), box = $("board");
-  $("panes").classList.toggle("roomy", roomy);
-  if (box.hidden !== !roomy) { box.hidden = !roomy; requestAnimationFrame(refit); }
+  const others = everyone().filter((one) => one.live && !tiles.includes(one.sessionId)).sort((a, b) => !!b.needsUser - !!a.needsUser), roomy = tiles.length <= 1 && innerWidth >= ROOMY_WIDTH && (others.length > 0 || inbox.length > 0), box = $("board");
+  box.hidden = !roomy;
   if (!roomy) return;
   const idle = (seconds) => (seconds < 90 ? "output just now" : seconds < 5400 ? `quiet for ${Math.round(seconds / 60)} min` : `quiet for ${Math.round(seconds / 3600)} h`);
   box.replaceChildren(node("h4", "", others.length ? "Other sessions" : "No other sessions"), ...others.map((one) => {
@@ -751,7 +960,7 @@ function board() {
     top.append(node("span", "dot " + state), node("b", "", one.name), node("span", "model", shortModel(one)));
     tile.append(top, node("small", state === "needs" ? "needs" : "", state === "needs" ? "needs you" : `${STATE_TEXT[state]} \u00b7 ${idle(one.secondsSinceOutput || 0)}`),
       node("small", "", [one.workspaceName, one.machine !== LOCAL && homeOf(one).name, !/^([a-z]:\\|\/)/i.test(one.conversationTitle || "") && one.conversationTitle].filter(Boolean).join(" \u00b7 ")));
-    return press(tile, () => { split = true; show(one.sessionId, 1); }, "Click to open beside this terminal");
+    return press(tile, () => show(one.sessionId), "Click to show it as another tile");
   }));
   if (inbox.length) box.append(node("h4", "", "From agents"), ...inbox.slice(-3).reverse().map((one) => {
     const tile = node("div", "tile mail"), top = node("div", "top");
@@ -800,12 +1009,12 @@ const dialog = $("launch"), model = $("model"), extra = $("extra");
 const configure = guard(async (tool, workspaceId) => {
   const memory = `dockLaunch:${tool.agentId}`, last = JSON.parse(localStorage.getItem(`${memory}:${workspaceId}`) || localStorage.getItem(memory) || "{}"), runOn = $("runOn");
   const [accounts, providers] = await Promise.all([api("/v1/accounts"), tool.agentId === "claude" ? api("/v1/providers").catch(() => []) : []]);
-  runOn.replaceChildren(new Option(`${tool.name}: default login (its own sign-in)`, ""), ...accounts.filter((one) => one.agentId === tool.agentId).map((one) => new Option(`${tool.name}: ${one.name}`, "account:" + one.id)),
-    ...providers.map((one) => new Option(`${one.name}${one.hasKey ? "" : " (no key yet)"}`, "provider:" + one.id)));
+  runOn.replaceChildren(option(`${tool.name}: default login`, "", "The sign-in it already has on this PC"), ...accounts.filter((one) => one.agentId === tool.agentId).map((one) => option(`${tool.name}: ${one.name}`, "account:" + one.id, "Account: " + one.profileDir.split(/[\\/]/).filter(Boolean).pop())),
+    ...providers.map((one) => option(one.name, "provider:" + one.id, `Provider \u00b7 ${one.baseUrl.replace(/^https?:\/\//, "")}${one.hasKey ? "" : " \u00b7 no key yet"}`)));
   runOn.value = [...runOn.options].some((option) => option.value === last.runOn) ? last.runOn : "";
   const suggest = () => {
     const provider = providers.find((one) => "provider:" + one.id === runOn.value);
-    $("models").replaceChildren(...(provider ? provider.models : MODELS[tool.agentId] || []).map((name) => new Option("", name)));
+    $("models").replaceChildren(...(provider ? provider.models : MODELS[tool.agentId] || []).map((name) => option("", name, provider ? provider.name : tool.name)));
     model.placeholder = provider ? provider.models[0] || "model" : "default";
   };
   runOn.onchange = () => { model.value = ""; suggest(); };
@@ -824,6 +1033,11 @@ const configure = guard(async (tool, workspaceId) => {
   dialog.showModal();
   $("sessionName").focus();
 });
+const suggestModels = (all) => pickFrom(model, [...$("models").options].map((one) => ({ value: one.value, label: one.value, note: one.dataset.note })).filter((one) => all || one.value.toLowerCase().includes(model.value.trim().toLowerCase())), model.value.trim(), (value) => { model.value = value; });
+model.onfocus = model.onclick = () => suggestModels(true);
+model.oninput = () => suggestModels(false);
+model.onkeydown = (event) => { if (!pickKeys(event, model) && event.key === "ArrowDown") { event.preventDefault(); suggestModels(true); } };
+model.onblur = () => picking?.anchor === model && closePick();
 extra.onkeydown = (event) => { if (event.key === "Enter" && event.ctrlKey) dialog.querySelector("button.primary").click(); };
 $("promptPick").onclick = () => $("promptFile").click();
 $("promptFile").onchange = async (event) => {
@@ -902,7 +1116,7 @@ $("drawerClose").onclick = () => toggleDrawer(false);
 
 $("send").onsubmit = guard(async (event) => {
   event.preventDefault();
-  const text = $("text").value, target = byId($("to").value || panes[focus]), [kind, mode] = $("how").value.split(":");
+  const text = $("text").value, target = byId($("to").value || tiles[focus]), [kind, mode] = $("how").value.split(":");
   if (!text.trim()) return;
   if (!target?.live) return note("Pick a running session to send to");
   await api(kind === "prompt" ? "/v1/prompt" : "/v1/messages", { toSessionId: target.sessionId, text, mode }, homeOf(target));
@@ -930,6 +1144,7 @@ async function refresh() {
   for (const [id, one] of [...open]) {
     const session = byId(id);
     if (!session) closeTab(id);
+    else if (!session.live && one.live && tiles.length > 1) { tiles = tiles.filter((tile) => tile !== id); layout(); }
     else if (session.live !== one.live || (session.live && !one.socket && homeOf(session).online)) { one.socket?.close(); one.connect(); }
   }
   const now = JSON.stringify([here, [...unfolded], [...machines.values()].map((machine) => [machine.name, machine.online, machine.spaces,
@@ -1160,21 +1375,21 @@ function settings(part = settingsPart) {
   const body = $("setBody");
   const pane = node("div", "part"), wait = node("p", "quiet", "Loading...");
   body.replaceChildren(node("h3", "", PER_MACHINE.includes(part) && at().id !== LOCAL ? `${part} on ${at().name}` : part), wait, pane);
-  Promise.resolve().then(() => SETTINGS[part](pane)).catch((error) => pane.append(node("p", "bad", error.message))).finally(() => wait.remove());
+  Promise.resolve().then(() => SETTINGS[part](pane)).then(() => styleSelects(pane)).catch((error) => pane.append(node("p", "bad", error.message))).finally(() => wait.remove());
   if (!$("settings").open) $("settings").showModal();
 }
 $("lookButton").onclick = () => settings();
 const newSession = () => {
-  const focused = byId(panes[focus]), space = (focused?.machine === here && focused.workspaceId) || at().spaces[0]?.id;
+  const focused = byId(tiles[focus]), space = (focused?.machine === here && focused.workspaceId) || at().spaces[0]?.id;
   if (space) launchMenu(space, $("tree").querySelector(".space") || $("addSpace")); else $("addSpace").click();
 };
 const KEYS = {
   Anywhere: [
     ["Alt+N", "New session in the workspace of the focused terminal", /^n$/, newSession],
-    ["Alt+1..9", "Show that tab", /^[1-9]$/, (key) => tabs[key - 1] && show(tabs[key - 1])],
-    ["Alt+W", "Close the focused tab; the session keeps running", /^w$/, () => panes[focus] && closeTab(panes[focus])],
-    ["Alt+\\", "Split: two terminals side by side", /^backslash$/, () => $("split").click()],
-    ["Alt+Left, Alt+Right", "Focus the left or the right terminal", /^arrow(left|right)$/, (key) => { const index = +(key === "arrowright"); if (split) { aim(index); open.get(panes[index])?.term.focus(); } }],
+    ["Alt+1..9", "Focus that tile in reading order; with one tile, show that tab", /^[1-9]$/, (key) => { const id = tiles.length > 1 ? arranged.reading[key - 1] : tabs[key - 1]; if (id) show(id, "swap"); }],
+    ["Alt+W", "Close the focused tab; the session keeps running", /^w$/, () => tiles[focus] && closeTab(tiles[focus])],
+    ["Alt+\\", "Next arrangement: Auto, Columns, Rows, Grid, Focus", /^backslash$/, () => { const modes = [...$("arrange").options].map((option) => option.value); $("arrange").value = modes[(modes.indexOf(arrange) + 1) % modes.length]; $("arrange").onchange(); }],
+    ["Alt+Left, Alt+Right", "Focus the previous or the next tile", /^arrow(left|right)$/, (key) => { const list = arranged.reading, place = list.indexOf(tiles[focus]); if (list.length > 1) show(list[(place + (key === "arrowright" ? 1 : list.length - 1)) % list.length], "swap"); }],
     ["Alt+P", "Go to the prompt bar", /^p$/, () => $("text").focus()],
     ["Alt+I", "Open or close Inbox and Sent", /^i$/, () => toggleDrawer()],
     ["Alt+/", "Show this list", /^slash$/, () => settings("Shortcuts")],
@@ -1189,6 +1404,12 @@ const KEYS = {
     ["Mouse wheel", "Scroll back through the output; it never sends keys to the program"],
     ["Right-click", "Copy the selection, or paste when nothing is selected"],
     ["Double-click the session name", "Rename the session"],
+  ],
+  Tiles: [
+    ["Drag a gap between tiles", "Resize the tiles next to it"],
+    ["Double-click a gap", "Make the tiles even again"],
+    ["Drag a tile by its bar", "Drop it on another tile to swap them, or on an edge of the area to move it there"],
+    ["Double-click a tile's bar", "Show only that tile, or go back to all of them"],
   ],
   "Prompt bar and dialogs": [
     ["Enter", "Send the prompt; in a dialog, confirm it"],
@@ -1211,14 +1432,18 @@ if (window.ipc) {
     if (event.button === 0 && (event.target.closest("#brand") || event.target === $("tabs") || event.target === $("tabList"))) window.ipc.postMessage(event.detail === 2 ? "maximize" : "drag");
   });
 }
-$("split").onclick = () => { split = !split; if (split && !panes[1]) panes[1] = tabs.find((id) => !panes.includes(id)) || null; layout(); };
-document.querySelectorAll(".pane").forEach((pane, index) => pane.addEventListener("pointerdown", () => aim(index)));
-addEventListener("resize", () => { refit(); board(); });
+styleSelects(document);
+$("arrange").value = arrange;
+$("arrange").onchange = () => { arrange = $("arrange").value; zoomed = null; layout(); };
+{ const empty = node("div", "blank"); empty.append(node("b", "", "No terminal here yet"), node("p", "", "Pick a session on the left or a tab above."), keyRows(KEYS.Anywhere.filter((row) => row[3]))); $("empty").lastChild.append(empty); }
+addEventListener("resize", board);
 addEventListener("focus", refit);
-new ResizeObserver(refit).observe($("panes"));
+new ResizeObserver(() => { const grid = $("grid"); if (!arranged.key) return; if ((grid.clientWidth >= grid.clientHeight) !== arranged.wide) layout(); else { refit(); gutters(); } }).observe($("grid"));
+document.addEventListener("pointerdown", (event) => { if (picking && !$("pick").contains(event.target) && !picking.anchor.contains(event.target)) closePick(); });
+addEventListener("resize", closePick);
 document.addEventListener("pointerdown", (event) => { if (!$("menu").contains(event.target) && !event.target.closest(".space")) $("menu").hidden = true; });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") { $("menu").hidden = true; if (!$("drawer").hidden && !document.querySelector("dialog[open]")) toggleDrawer(false); return; }
+  if (event.key === "Escape") { closePick(); $("menu").hidden = true; if (!$("drawer").hidden && !document.querySelector("dialog[open]")) toggleDrawer(false); return; }
   if (!event.altKey || event.ctrlKey || document.querySelector("dialog[open]")) return;
   const key = event.code.replace(/^(Key|Digit)/, "").toLowerCase(), rule = KEYS.Anywhere.find((row) => row[3] && row[2].test(key));
   if (!rule) return;
@@ -1227,7 +1452,7 @@ document.addEventListener("keydown", (event) => {
   drawChrome();
 });
 
-guard(async () => { await loadMachines(); await refresh(); layout(); open.get(panes[focus])?.term.focus(); await mail(); await browsers(); })();
+guard(async () => { await loadMachines(); await refresh(); const alive = tiles.filter((id) => byId(id)?.live); if (alive.length) tiles = alive; layout(); open.get(tiles[focus])?.term.focus(); await mail(); await browsers(); })();
 setInterval(refresh, 2000);
 setInterval(mail, 4000);
 setInterval(browsers, BROWSER_MS);
