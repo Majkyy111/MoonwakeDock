@@ -160,6 +160,12 @@
   dialog textarea { resize: vertical; font-family: var(--mono); }
   dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 4px 0 0; padding: 0; }
   dialog menu button { height: 32px; padding: 0 18px; }
+  dialog p { margin: 0 0 6px; }
+  dialog ul { margin: 0 0 10px; padding-left: 18px; max-height: 190px; overflow-y: auto; color: var(--text-2); font-size: 12.5px; user-select: text; }
+  dialog .quiet { color: var(--text-3); }
+  dialog .done { color: var(--ok); font-weight: 650; }
+  dialog .caution { margin: 10px 0 14px; padding: 8px 11px; border-radius: var(--control); color: var(--busy); background: color-mix(in srgb, var(--busy) 12%, transparent); font-size: 12.5px; }
+  dialog .wide { height: 32px; justify-self: start; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.985); } }
   @keyframes slide { from { opacity: 0; transform: translateX(14px); } }
   @keyframes flip { from { opacity: .15; transform: scale(.82); } }
@@ -176,7 +182,7 @@
   </div>
   <div id="foot">
     <button id="addSpace" title="Add a workspace">+ Workspace</button>
-    <button class="icon" id="lookButton" title="Appearance: backdrop and accent colour"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
+    <button class="icon" id="lookButton" title="Settings: backdrop, accent colour, import from Agent Harbor"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
     <button class="icon" id="sentButton" title="Sent: what you sent and whether it arrived (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 8l12-6-4 12-2.5-5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
     <button class="icon" id="inboxButton" title="Inbox: messages from agents to you (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5a2.5 2.5 0 0 0 5 0H14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
   </div>
@@ -231,13 +237,25 @@
 </dialog>
 <dialog id="look">
   <form method="dialog">
-    <h3>Appearance</h3>
+    <h3>Settings</h3>
     <label>Backdrop
       <select id="backdrop"><option value="black">Black</option><option value="gradient">Dark gradient</option><option value="image">Custom image</option></select>
     </label>
     <label id="imagePart">Image file <input id="backdropFile" type="file" accept="image/*"></label>
     <label>Accent colour <input id="accent" type="color"></label>
+    <label>Agent Harbor <button type="button" class="wide" id="importButton">Import accounts, skills and MCP servers</button></label>
     <menu><button value="done" class="primary">Done</button></menu>
+  </form>
+</dialog>
+<dialog id="import">
+  <form method="dialog">
+    <h3>Import from Agent Harbor</h3>
+    <div id="importBody"></div>
+    <p class="caution">Accounts share the same Claude profile as Agent Harbor: do not run the same account in both apps at once.</p>
+    <menu>
+      <button value="close" formnovalidate>Close</button>
+      <button type="button" id="importGo" class="primary">Import</button>
+    </menu>
   </form>
 </dialog>
 <dialog id="space">
@@ -658,6 +676,23 @@ $("backdropFile").onchange = guard(async (event) => {
   look.image = canvas.toDataURL("image/jpeg", .82);
   applyLook();
 });
+async function harbor(apply) {
+  const body = $("importBody"), count = (number, word, names) => node("p", "", `${number} ${word}${number === 1 ? "" : "s"}${names?.length ? ": " + names.join(", ") : ""}`);
+  $("importGo").hidden = true;
+  try {
+    const report = await api("/v1/import/harbor", { apply });
+    body.replaceChildren(count(report.accounts.length, "account", report.accounts), count(report.skills, "skill"), count(report.mcpServers.length, "MCP server", report.mcpServers));
+    if (report.skipped.length) {
+      const list = node("ul");
+      list.append(...report.skipped.map((one) => node("li", "", `${one.what}: ${one.why}`)));
+      body.append(node("p", "quiet", `Skipped (${report.skipped.length}):`), list);
+    }
+    if (report.applied) body.prepend(node("p", "done", "Imported."));
+    $("importGo").hidden = report.applied;
+  } catch (error) { body.replaceChildren(node("p", "quiet", error.message)); }
+}
+$("importButton").onclick = () => { $("look").close(); $("importBody").replaceChildren(node("p", "quiet", "Reading what Agent Harbor has...")); $("import").showModal(); harbor(false); };
+$("importGo").onclick = async () => { await harbor(true); drawn = ""; refresh(); };
 $("split").onclick = () => { split = !split; if (split && !panes[1]) panes[1] = tabs.find((id) => !panes.includes(id)) || null; layout(); };
 document.querySelectorAll(".pane").forEach((pane, index) => pane.addEventListener("pointerdown", () => { if (focus !== index) { focus = index; chrome(); } }));
 addEventListener("resize", refit);
