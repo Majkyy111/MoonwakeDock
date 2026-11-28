@@ -16,7 +16,20 @@ use tokio::sync::broadcast;
 
 const SCROLLBACK_LINES: usize = 1000;
 const CURSOR_QUERY: &[u8] = b"\x1b[6n";
-const CURSOR_REPLY: &[u8] = b"\x1b[1;1R";
+
+fn read_answering_cursor_queries(parser: &mut vt100::Parser<Title>, chunk: &[u8]) -> Vec<u8> {
+    let mut replies = Vec::new();
+    let mut rest = chunk;
+    while let Some(at) = rest.windows(CURSOR_QUERY.len()).position(|window| window == CURSOR_QUERY) {
+        let (asked, after) = rest.split_at(at + CURSOR_QUERY.len());
+        parser.process(asked);
+        let (row, column) = parser.screen().cursor_position();
+        replies.extend_from_slice(format!("\x1b[{};{}R", row + 1, column + 1).as_bytes());
+        rest = after;
+    }
+    parser.process(rest);
+    replies
+}
 
 #[derive(Default)]
 pub struct SpawnSpec {
@@ -96,10 +109,10 @@ impl Terminal {
                         break;
                     }
                     let chunk = &buffer[..read];
-                    if chunk.windows(CURSOR_QUERY.len()).any(|window| window == CURSOR_QUERY) {
-                        let _ = writer.lock().unwrap().write_all(CURSOR_REPLY);
+                    let replies = read_answering_cursor_queries(&mut parser.lock().unwrap(), chunk);
+                    if !replies.is_empty() {
+                        let _ = writer.lock().unwrap().write_all(&replies);
                     }
-                    parser.lock().unwrap().process(chunk);
                     if let Some(history) = &mut history {
                         let _ = history.append(chunk);
                     }
@@ -220,4 +233,19 @@ static NEEDS_USER: LazyLock<Regex> = LazyLock::new(|| {
 
 pub fn needs_user(screen: &str) -> bool {
     NEEDS_USER.is_match(screen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_queries_get_the_position_at_the_moment_they_were_asked() {
+        let mut parser = vt100::Parser::new_with_callbacks(nonzero(24).unwrap(), nonzero(80).unwrap(), 0, Title::default());
+        let replies = read_answering_cursor_queries(&mut parser, b"ab\r\ncd\x1b[6nef\x1b[6n");
+        assert_eq!(replies, b"\x1b[2;3R\x1b[2;5R");
+        assert_eq!(parser.screen().contents(), "ab\ncdef");
+        assert!(read_answering_cursor_queries(&mut parser, b"plain output").is_empty());
+        assert_eq!(read_answering_cursor_queries(&mut parser, b"\x1b[H\x1b[6n"), b"\x1b[1;1R");
+    }
 }
