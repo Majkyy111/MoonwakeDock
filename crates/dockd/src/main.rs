@@ -564,6 +564,25 @@ async fn delete_session(State(app): State<App>, Json(input): Json<SessionRef>) -
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Rename {
+    session_id: String,
+    name: String,
+}
+
+async fn rename_session(State(app): State<App>, Json(input): Json<Rename>) -> Reply {
+    let name = input.name.trim();
+    if name.is_empty() || name.len() > 80 {
+        return Err(failure(StatusCode::BAD_REQUEST, "a name is 1 to 80 characters"));
+    }
+    let mut stored = app.stored.lock().unwrap();
+    let session = stored.sessions.iter_mut().find(|session| session.id == input.session_id).ok_or_else(|| failure(StatusCode::NOT_FOUND, "no such session"))?;
+    session.name = name.into();
+    app.save(&stored).map_err(broken)?;
+    Ok(Json(json!({ "sessionId": input.session_id, "name": name })))
+}
+
+#[derive(Deserialize)]
 struct TerminalQuery {
     id: Option<String>,
     lines: Option<usize>,
@@ -675,6 +694,7 @@ fn router(app: App) -> Router {
         .route("/v1/launch-options", get(launch_options))
         .route("/v1/workspaces", get(workspaces).post(create_workspace))
         .route("/v1/sessions", post(create_session))
+        .route("/v1/sessions/rename", post(rename_session))
         .route("/v1/sessions/delete", post(delete_session))
         .route("/v1/terminals", get(terminals))
         .route("/v1/terminal", get(terminal))
@@ -902,6 +922,7 @@ mod tests {
         assert_eq!(call(&app, "GET", "/v1/me", "owner", Value::Null).await.1["owner"], true);
         assert_eq!(call(&app, "GET", "/", "", Value::Null).await.0, StatusCode::OK);
         assert_eq!(call(&app, "POST", "/v1/sessions", "owner", json!({ "agentId": "shell" })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&app, "POST", "/v1/sessions/rename", "owner", json!({ "sessionId": "nope", "name": "X" })).await.0, StatusCode::NOT_FOUND);
 
         let (status, workspace) = call(&app, "POST", "/v1/workspaces", "owner", json!({ "name": "Test space", "folder": data.path() })).await;
         assert_eq!(status, StatusCode::OK);
@@ -923,6 +944,7 @@ mod tests {
         let (_, mine) = call(&app, "GET", "/v1/me", &token, Value::Null).await;
         assert_eq!(mine["sessionId"], id.as_str());
         assert_eq!(mine["name"], "Dock Tester");
+        assert_eq!(call(&app, "POST", "/v1/sessions/rename", "owner", json!({ "sessionId": id, "name": " Dock Tester " })).await.1["name"], "Dock Tester");
 
         let echo = if cfg!(windows) { "echo \"name=$env:HARBOR_SESSION_NAME\"" } else { "echo \"name=$HARBOR_SESSION_NAME\"" };
         assert_eq!(call(&app, "POST", "/v1/terminal/input", &token, json!({ "text": echo, "submit": false })).await.0, StatusCode::OK);
