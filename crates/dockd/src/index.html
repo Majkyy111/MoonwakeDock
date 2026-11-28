@@ -85,6 +85,15 @@
   .icon i { position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #111114; font: 700 10px/16px "Segoe UI", sans-serif; }
   .icon i:empty { display: none; }
   .flip { animation: flip .32s var(--ease); }
+  .web { display: flex; align-items: center; gap: 8px; margin: 0 0 2px; padding: 5px 6px 5px 10px; border-radius: var(--control); color: var(--text-2); font-size: 12px; cursor: pointer; background: rgba(0,0,0,.26); box-shadow: inset 0 0 0 1px var(--line); transition: background var(--fast); }
+  .web:hover { background: var(--fill); }
+  .web svg { width: 14px; height: 14px; flex: none; color: var(--accent); }
+  .web .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .web .alarm { flex: none; padding: 0 7px; border-radius: 999px; background: var(--alarm); color: #fff; font-weight: 650; font-size: 11px; }
+  .web .x { opacity: 0; transition: opacity var(--fast); }
+  .web:hover .x { opacity: 1; }
+  .load { display: flex; gap: 8px; padding: 1px 10px 1px 32px; color: var(--text-3); font-size: 11.5px; }
+  .load span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #where { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 6px; }
   #where button { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 10px; font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #where button.on { color: var(--text); background: var(--fill-2); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
@@ -115,6 +124,18 @@
   #split.on { color: #111114; background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); font-weight: 650; }
   #panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: var(--gap); }
   #panes.two { grid-template-columns: 1fr 1fr; }
+  #panes.roomy { grid-template-columns: 1fr clamp(300px, 22vw, 400px); }
+  #board { display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 12px 10px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  #board h4 { margin: 4px 6px 2px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); }
+  .tile { display: grid; gap: 3px; padding: 9px 11px; border-radius: var(--control); background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; transition: background var(--fast), box-shadow var(--fast); }
+  .tile:hover, .tile:focus-visible { background: var(--fill); }
+  .tile.needs { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--alarm) 70%, transparent); }
+  .tile .top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .tile .top b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .tile small { color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile small.needs { color: var(--alarm); font-weight: 650; }
+  .tile.mail { cursor: default; }
+  .tile.mail p { margin: 0; color: var(--text-2); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .pane { container-type: inline-size; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--panel); background: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,.09), 0 30px 60px -30px #000; transition: box-shadow var(--fast); }
   #panes.two .pane .bar, #panes.two .pane .host { transition: opacity var(--fast); }
   #panes.two .pane:not(.focus) .bar > :not(.needs) { opacity: .62; transition: opacity var(--fast); }
@@ -175,24 +196,38 @@
   dialog::backdrop { background: rgba(0,0,0,.45); }
   dialog h3 { margin: 0 0 14px; font-size: 17px; font-weight: 650; letter-spacing: -.02em; }
   dialog label { display: grid; gap: 5px; margin-bottom: 12px; color: var(--text-2); font-size: 12.5px; }
+  dialog label small, .hintline { color: var(--text-3); font-size: 12px; }
+  .via { flex: none; font-size: 11px; font-weight: 650; color: var(--busy); background: color-mix(in srgb, var(--busy) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--busy) 40%, transparent); border-radius: 7px; padding: 1px 7px; white-space: nowrap; }
+  .row .via { max-width: 84px; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; }
+  .version { margin-top: 18px; color: var(--text-3); font-size: 12px; }
   dialog input, dialog select, dialog textarea { font-size: 13px; }
   dialog textarea { resize: vertical; font-family: var(--mono); }
   dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 4px 0 0; padding: 0; }
   dialog menu button { height: 32px; padding: 0 18px; }
   dialog p { margin: 0 0 6px; }
   dialog .quiet { color: var(--text-3); }
-  #settings { width: min(900px, 94vw); height: min(640px, 90vh); padding: 0; overflow: hidden; }
+  #settings { width: min(980px, 94vw); height: min(700px, 90vh); padding: 0; overflow: hidden; }
   .sets { display: grid; grid-template-columns: 190px 1fr; height: 100%; }
   #setNav { display: grid; align-content: start; gap: 2px; padding: 18px 10px; background: rgba(0,0,0,.26); box-shadow: inset -1px 0 0 var(--line); }
-  #setNav b { padding: 0 10px 10px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--text-3); }
-  #setNav button { text-align: left; background: none; box-shadow: none; border-radius: var(--control); padding: 7px 10px; color: var(--text-2); }
+  #setNav b { padding: 2px 10px 0; font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
+  #setNav small { padding: 0 10px 12px; color: var(--text-3); font-size: 11.5px; }
+  #setNav button { display: flex; align-items: center; gap: 8px; text-align: left; background: none; box-shadow: none; border-radius: var(--control); padding: 8px 10px; color: var(--text-2); }
+  #setNav button span { flex: 1; }
+  #setNav button i { font-style: normal; font-size: 11px; font-weight: 600; color: var(--text-3); background: rgba(255,255,255,.08); border-radius: 999px; padding: 0 7px; }
+  #setNav button.on i { color: var(--text); background: color-mix(in srgb, var(--accent) 30%, transparent); }
   #setNav button:hover { background: var(--fill); }
   #setNav button.on { background: var(--fill-2); color: var(--text); box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
-  #setBody { padding: 20px 24px; overflow-y: auto; min-width: 0; user-select: text; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
-  #setBody > p { color: var(--text-2); }
+  #setBody { padding: 22px 28px; overflow-y: auto; background: linear-gradient(rgba(255,255,255,.035), transparent 120px); min-width: 0; user-select: text; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  #setBody p { color: var(--text-2); }
+  #setBody p.bad { color: var(--alarm); }
+  #setBody p.hintline, #setBody p.version, #setBody p.quiet { color: var(--text-3); }
   #setClose { position: absolute; top: 12px; right: 12px; }
   .rows { display: grid; gap: 6px; margin: 0 0 14px; }
-  .line { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 8px 8px 12px; border-radius: var(--control); background: rgba(0,0,0,.28); box-shadow: inset 0 0 0 1px var(--line); }
+  #setBody h3 { margin: 0 0 4px; font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+  #setBody .part > p:first-child { margin-bottom: 16px; max-width: 62ch; }
+  #setBody h3.sub { margin: 22px 0 10px; font-size: 15px; }
+  .line:hover { background: rgba(255,255,255,.05); }
+  .line { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 8px 8px 12px; border-radius: var(--control); background: rgba(0,0,0,.28); transition: background var(--fast); box-shadow: inset 0 0 0 1px var(--line); }
   .line b { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .line .detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
   .line .path { font-family: var(--mono); direction: rtl; text-align: left; }
@@ -226,7 +261,7 @@
   </div>
   <div id="foot">
     <button id="addSpace" title="Add a workspace">+ Workspace</button>
-    <button class="icon" id="lookButton" title="Settings: appearance, accounts, skills, MCP servers, Discord, machines"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
+    <button class="icon" id="lookButton" title="Settings: general, appearance, accounts, providers, skills, MCP servers, machines"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
     <button class="icon" id="sentButton" title="Sent: what you sent and whether it arrived (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 8l12-6-4 12-2.5-5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
     <button class="icon" id="inboxButton" title="Inbox: messages from agents to you (Alt+I)"><svg viewBox="0 0 16 16"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5a2.5 2.5 0 0 0 5 0H14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><i></i></button>
   </div>
@@ -236,6 +271,7 @@
   <div id="panes">
     <section class="pane focus" data-pane="0"><div class="bar"></div><div class="host"></div></section>
     <section class="pane" data-pane="1" hidden><div class="bar"></div><div class="host"></div></section>
+    <aside id="board" class="glass" hidden></aside>
   </div>
   <form id="send" class="glass">
     <select id="to" title="Who gets it (Alt+P)"></select>
@@ -266,11 +302,12 @@
       <input id="model" list="models" placeholder="default" autocomplete="off">
       <datalist id="models"></datalist>
     </label>
-    <label>Account
-      <select id="account"></select>
+    <label>Run on
+      <select id="runOn"></select>
     </label>
-    <label>Extra system prompt
-      <textarea id="extra" rows="8" placeholder="Added after the session briefing line"></textarea>
+    <label>System prompt (replaces the default)
+      <textarea id="extra" rows="8" placeholder="Empty = Claude Code's normal behaviour"></textarea>
+      <small>Empty = Claude Code's normal behaviour. Your prompt should say how to work; the default instructions are gone.</small>
     </label>
     <label>Load from a file <input id="promptFile" type="file" accept=".md,.txt,text/*"></label>
     <menu>
@@ -317,16 +354,17 @@ const CLEAR_KEYS = ["\x0b", "\x15"], CLEAR_ROUNDS = 30, CLEAR_GAP_MS = 6;
 const BLANK = "<b>No terminal here yet</b><p>Pick a session on the left or a tab above.</p><p><kbd>Alt+N</kbd> new session <kbd>Alt+1..9</kbd> tabs <kbd>Alt+\\</kbd> split</p><p><kbd>Alt+P</kbd> prompt bar <kbd>Alt+I</kbd> inbox <kbd>Alt+W</kbd> close tab</p>";
 const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you", ended: "ended" };
 const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
-const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920, LOCAL = "", ANSWER_MS = 8000, RETRY_OFFLINE_MS = 10000, ENDED_SHOWN = 40;
+const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920, LOCAL = "", ANSWER_MS = 8000, RETRY_OFFLINE_MS = 10000, ENDED_SHOWN = 40, EARLY_KEYS = 256, REPLAY_FRAMES = 2, REPLAY_LIMIT_MS = 3000, CURSOR_REPORT = /\x1b\[\d+;\d+R/g, TERMINAL_REPLY = /^(\x1b\[[?>]?[\d;]*[Rc]|\x1b\[[IO])+$/, ROOMY_WIDTH = 1500;
+const BROWSER_MS = 5000, GLOBE = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2 8h12M8 2c2.4 2 2.4 10 0 12M8 2c-2.4 2-2.4 10 0 12" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 const MASK = "••••••", SECRET_PARTS = ["env", "headers"];
 const token = new URLSearchParams(location.search).get("token") || localStorage.getItem("dockToken") || prompt("MoonwakeDock token");
 localStorage.setItem("dockToken", token);
-const blank = (id, name, url, key) => ({ id, name, url, token: key, online: id === LOCAL, checked: 0, sessions: [], spaces: [], tools: [], usage: null, sent: [] });
+const blank = (id, name, url, key) => ({ id, name, url, token: key, online: id === LOCAL, checked: 0, sessions: [], spaces: [], tools: [], usage: null, sent: [], browsers: new Map() });
 const machines = new Map([[LOCAL, blank(LOCAL, "This PC", "", token)]]);
 let here = localStorage.getItem("dockMachine") || LOCAL;
 const at = () => machines.get(here) || machines.get(LOCAL);
 const saved = JSON.parse(localStorage.getItem("dockLayout") || "{}");
-let tabs = saved.tabs || [], panes = saved.panes || [null, null], split = !!saved.split, focus = 0;
+let tabs = saved.tabs || [], panes = saved.panes || [null, null], split = !!saved.split, focus = saved.split && saved.focus === 1 ? 1 : 0;
 let inbox = JSON.parse(localStorage.getItem("dockInbox") || "[]"), inboxSeen = Number(localStorage.getItem("dockInboxSeen") || 0);
 const open = new Map(), lastState = new Map(), unfolded = new Set();
 let drawn = "", renaming = null;
@@ -385,7 +423,8 @@ const modelOf = (session) => session.model || session.agentId;
 const shortModel = (session) => modelOf(session).replace(/^claude-/, "");
 const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const day = (seconds) => new Date(seconds * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
-const remember = () => localStorage.setItem("dockLayout", JSON.stringify({ tabs, panes, split }));
+const remember = () => localStorage.setItem("dockLayout", JSON.stringify({ tabs, panes, split, focus }));
+const aim = (index) => { if (focus === index) return; focus = index; remember(); chrome(); };
 const changed = (session) => lastState.has(session.sessionId) && lastState.get(session.sessionId) !== stateOf(session);
 
 function copy(term) {
@@ -414,8 +453,18 @@ function attach(id) {
     painter.onContextLoss(() => painter.dispose());
     term.loadAddon(painter);
   } catch { note("Fast terminal drawing is unavailable; using the slower one"); }
-  const one = { id, el, term, fit, socket: null, selected: false, live: null };
-  const send = (text) => one.socket?.readyState === 1 && one.socket.send(new TextEncoder().encode(text));
+  const one = { id, el, term, fit, socket: null, selected: false, live: null }, early = [];
+  const send = (typed) => {
+    const text = typed.replace(CURSOR_REPORT, "");
+    if (!text) return;
+    if (one.socket?.readyState === 1 && !one.replaying) one.socket.send(new TextEncoder().encode(text));
+    else if ((one.waking || one.socket) && (one.socket?.readyState ?? 0) <= 1 && !TERMINAL_REPLY.test(text) && early.length < EARLY_KEYS) early.push(text);
+  };
+  const live = (socket) => {
+    if (one.socket !== socket || !one.replaying) return;
+    one.replaying = one.waking = false;
+    for (const text of early.splice(0)) send(text);
+  };
   const select = (on) => { if (one.selected !== on) { one.selected = on; bars(); } };
   const clear = async () => {
     if (byId(id)?.agentId === "shell") return send("\x1b");
@@ -436,8 +485,14 @@ function attach(id) {
     const base = machine.url ? machine.url.replace(/^http/, "ws") : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
     const socket = new WebSocket(`${base}/v1/terminal/ws?id=${id}&token=${encodeURIComponent(machine.token)}`);
     socket.binaryType = "arraybuffer";
-    socket.onopen = () => { term.reset(); socket.send(JSON.stringify({ cols: term.cols, rows: term.rows })); };
-    socket.onmessage = (event) => term.write(new Uint8Array(event.data));
+    let replayed = REPLAY_FRAMES;
+    one.replaying = true;
+    socket.onopen = () => {
+      term.reset();
+      socket.send(JSON.stringify({ cols: term.cols, rows: term.rows }));
+      setTimeout(() => live(socket), REPLAY_LIMIT_MS);
+    };
+    socket.onmessage = (event) => term.write(new Uint8Array(event.data), replayed > 0 && --replayed === 0 ? () => live(socket) : undefined);
     socket.onclose = () => { if (one.socket === socket) one.socket = null; };
     one.socket = socket;
   };
@@ -466,7 +521,7 @@ function attach(id) {
     if (term.hasSelection()) copy(term);
     else if (one.socket) navigator.clipboard.readText().then((text) => text && term.paste(text)).catch(() => note("Paste was blocked; use Ctrl+V"));
   });
-  el.addEventListener("focusin", () => { const pane = panes.indexOf(id); if (pane >= 0 && pane !== focus) { focus = pane; chrome(); } });
+  el.addEventListener("focusin", () => { const pane = panes.indexOf(id); if (pane >= 0) aim(pane); });
   one.connect();
   open.set(id, one);
   return one;
@@ -549,8 +604,9 @@ function bars(animate) {
     const label = Object.assign(node("b", "", session.name), { title: session.live ? "Double-click to rename" : session.name });
     if (session.live) label.ondblclick = () => rename(session, label);
     bar.append(node("span", "dot " + state), label, node("span", "model full", modelOf(session)), node("span", "model short", shortModel(session)));
+    if (session.providerName) bar.append(Object.assign(node("span", "via", session.providerName), { title: `Runs on ${session.providerName}, not on Claude's own login` }));
     if (machine.id !== LOCAL) bar.append(node("span", "where", machine.name));
-    bar.append(node("span", "fact", session.accountName || "default login"), Object.assign(node("span", "folder", session.workingFolder), { title: session.workingFolder }));
+    bar.append(node("span", "fact", session.providerName ? "provider key" : session.accountName || "default login"), Object.assign(node("span", "folder", session.workingFolder), { title: session.workingFolder }));
     if (session.live) bar.append(node("span", "fact" + (context >= 85 ? " full" : context >= 60 ? " hot" : ""), context == null ? "context n/a" : `context ${Math.round(context)}%`));
     bar.append(node("span", "state " + state + (animate && changed(session) ? " flip" : ""), session.live ? STATE_TEXT[state] : `ended ${session.endedAt ? clock(session.endedAt) : ""}`));
     if (open.get(session.sessionId)?.selected) bar.append(node("span", "hint", "prompt selected: Backspace clears it"));
@@ -562,12 +618,39 @@ function bars(animate) {
 function sessionRow(session) {
   const state = stateOf(session), row = node("div", "row" + (panes.includes(session.sessionId) ? " open" : "") + (session.live ? "" : " ended"));
   const end = Object.assign(button("×", guard((event) => { event.stopPropagation(); return endSession(session); }), "x"), { title: session.live ? "End this session" : "Delete this session and its history" });
-  row.append(node("span", "dot " + state + (changed(session) ? " flip" : "")), node("span", "name", session.name), node("span", "model", session.live ? shortModel(session) : day(session.endedAt || session.createdAt)), end);
+  row.append(node("span", "dot " + state + (changed(session) ? " flip" : "")), node("span", "name", session.name), node("span", "model", session.live ? shortModel(session) : day(session.endedAt || session.createdAt)), ...(session.live && session.providerName ? [node("span", "via", session.providerName)] : []), end);
   row.title = `${session.name} · ${modelOf(session)} · ${STATE_TEXT[state]}\n${session.workingFolder}`;
   row.tabIndex = 0;
   row.onclick = () => show(session.sessionId);
   row.onkeydown = (event) => { if (event.key === "Enter") show(session.sessionId); };
   return row;
+}
+
+const browserOf = (machine, space) => machine.browsers.get(space.id);
+const webDo = guard(async (space, action) => {
+  if (action === "show" && !browserOf(at(), space)?.open) await api("/v1/browser", { workspaceId: space.id, action: "navigate", url: "about:blank" });
+  await api("/v1/browser", { workspaceId: space.id, action });
+  await browsers();
+});
+function webRows(machine, space) {
+  const state = browserOf(machine, space);
+  if (!state?.open) return [];
+  const active = state.tabs.find((tab) => tab.active) || state.tabs[0], row = node("div", "web"), waiting = state.dialogs.filter((one) => one.answer === "waiting").length;
+  row.innerHTML = GLOBE;
+  row.append(node("span", "name", active?.title || active?.url || "Browser"));
+  if (state.tabs.length > 1) row.append(node("span", "", `${state.tabs.length} tabs`));
+  if (waiting) row.append(Object.assign(node("span", "alarm", waiting === 1 ? "dialog" : `${waiting} dialogs`), { title: state.dialogs.filter((one) => one.answer === "waiting").map((one) => `${one.type}: ${one.message}`).join("\n") }));
+  row.append(Object.assign(button("\u00d7", (event) => { event.stopPropagation(); webDo(space, "close"); }, "x"), { title: "Close this workspace's browser" }));
+  row.title = `${active?.title || ""}\n${active?.url || ""}\n${state.visible ? "Shown" : "Hidden"}: click to ${state.visible ? "hide" : "show"}`;
+  row.onclick = () => webDo(space, state.visible ? "hide" : "show");
+  return [row, ...state.downloads.slice(-3).map((one) => { const made = node("div", "load"); made.append(Object.assign(node("span", "", one.file.split(/[\\/]/).pop()), { title: one.file }), node("span", "", one.state)); return made; })];
+}
+async function browsers() {
+  const machine = at();
+  if (!machine.online || document.hidden) return;
+  await Promise.all(machine.spaces.map(async (space) => { try { machine.browsers.set(space.id, await api(`/v1/browser?workspaceId=${space.id}`, null, machine)); } catch { machine.browsers.delete(space.id); } }));
+  const now = JSON.stringify([...machine.browsers]);
+  if (now !== machine.browsersDrawn) { machine.browsersDrawn = now; drawn = ""; chrome(); }
 }
 
 function chrome() {
@@ -590,7 +673,7 @@ function chrome() {
     const add = Object.assign(button("+", (event) => launchMenu(space.id, event.currentTarget), "x"), { title: `New session in ${space.name}` });
     const more = Object.assign(button("⋯", (event) => spaceMenu(space, event.currentTarget), "x"), { title: "Rename or remove this workspace" });
     head.append(Object.assign(node("span", "", space.name), { title: space.folder }), more, add);
-    tree.append(head, ...running.map(sessionRow));
+    tree.append(head, ...webRows(machine, space), ...running.map(sessionRow));
     if (!running.length) tree.append(node("div", "none", "No running sessions. Press + to start one."));
     if (ended.length) {
       const key = machine.id + space.id, fold = button(`Ended (${ended.length})`, () => { unfolded.has(key) ? unfolded.delete(key) : unfolded.add(key); drawn = ""; chrome(); }, "fold" + (unfolded.has(key) ? " on" : ""));
@@ -625,6 +708,32 @@ function chrome() {
   to.replaceChildren(new Option(`Focused: ${focused?.live ? focused.name : "none"}`, ""), ...live.map((one) => new Option(`${one.name} (${[one.workspaceName, one.machine !== LOCAL && homeOf(one).name].filter(Boolean).join(", ")})`, one.sessionId)));
   to.value = live.some((one) => one.sessionId === wanted) ? wanted : "";
   usageCard();
+  board();
+}
+
+function board() {
+  const others = everyone().filter((one) => one.live && !panes.includes(one.sessionId)), roomy = !split && innerWidth >= ROOMY_WIDTH && (others.length > 0 || inbox.length > 0), box = $("board");
+  $("panes").classList.toggle("roomy", roomy);
+  if (box.hidden !== !roomy) { box.hidden = !roomy; requestAnimationFrame(refit); }
+  if (!roomy) return;
+  const idle = (seconds) => (seconds < 90 ? "output just now" : seconds < 5400 ? `quiet for ${Math.round(seconds / 60)} min` : `quiet for ${Math.round(seconds / 3600)} h`);
+  box.replaceChildren(node("h4", "", others.length ? "Other sessions" : "No other sessions"), ...others.map((one) => {
+    const state = stateOf(one), tile = node("div", "tile" + (state === "needs" ? " needs" : "")), top = node("div", "top");
+    top.append(node("span", "dot " + state), node("b", "", one.name), node("span", "model", shortModel(one)));
+    tile.append(top, node("small", state === "needs" ? "needs" : "", state === "needs" ? "needs you" : `${STATE_TEXT[state]} \u00b7 ${idle(one.secondsSinceOutput || 0)}`),
+      node("small", "", [one.workspaceName, one.machine !== LOCAL && homeOf(one).name, one.conversationTitle].filter(Boolean).join(" \u00b7 ")));
+    tile.tabIndex = 0;
+    tile.title = "Click to open beside this terminal";
+    tile.onclick = () => { split = true; show(one.sessionId, 1); };
+    tile.onkeydown = (event) => { if (event.key === "Enter") tile.onclick(); };
+    return tile;
+  }));
+  if (inbox.length) box.append(node("h4", "", "From agents"), ...inbox.slice(-3).reverse().map((one) => {
+    const tile = node("div", "tile mail"), top = node("div", "top");
+    top.append(node("b", "", one.from), node("small", "", clock(one.created)));
+    tile.append(top, node("p", "", one.text));
+    return tile;
+  }));
 }
 
 async function endSession(session) {
@@ -634,7 +743,9 @@ async function endSession(session) {
   await refresh();
 }
 async function resume(session) {
-  await api("/v1/sessions/resume", { sessionId: session.sessionId }, homeOf(session));
+  const one = open.get(session.sessionId);
+  if (one) { one.waking = true; one.term.focus(); }
+  try { await api("/v1/sessions/resume", { sessionId: session.sessionId }, homeOf(session)); } catch (error) { if (one) one.waking = false; throw error; }
   await refresh();
   show(session.sessionId);
 }
@@ -649,6 +760,7 @@ function menuAt(anchor, entries) {
 }
 const launchMenu = (workspaceId, anchor) => menuAt(anchor, at().tools.map((tool) => [`New ${tool.name}`, () => (tool.agentId === "shell" ? start({ agentId: "shell" }, workspaceId) : configure(tool, workspaceId))]));
 const spaceMenu = (space, anchor) => menuAt(anchor, [
+  ...(browserOf(at(), space)?.open ? [[browserOf(at(), space).visible ? "Hide browser" : "Show browser", () => webDo(space, browserOf(at(), space).visible ? "hide" : "show")], ["Close browser", () => webDo(space, "close")]] : [["Open browser", () => webDo(space, "show")]]),
   ["Rename", guard(async () => { const name = await ask("Rename workspace", { value: space.name, yes: "Rename" }); if (name && name !== space.name) { await api("/v1/workspaces/rename", { id: space.id, name }); drawn = ""; await refresh(); } })],
   ["Remove", guard(async () => { if (await ask(`Remove ${space.name}?`, { text: "Its ended sessions and their stored output are deleted. The folder itself is not touched.", yes: "Remove" })) { await api("/v1/workspaces/delete", { id: space.id }); drawn = ""; await refresh(); } })],
 ]);
@@ -661,21 +773,27 @@ const start = guard(async (options, workspaceId) => {
 
 const dialog = $("launch"), model = $("model"), extra = $("extra");
 const configure = guard(async (tool, workspaceId) => {
-  const last = JSON.parse(localStorage.getItem("dockLaunch:" + tool.agentId) || "{}");
-  const accounts = (await api("/v1/accounts")).filter((one) => one.agentId === tool.agentId);
-  const account = $("account");
-  account.replaceChildren(new Option(`default login (${tool.name}'s own sign-in)`, ""), ...accounts.map((one) => new Option(one.name, one.id)));
-  account.value = accounts.some((one) => one.id === last.accountId) ? last.accountId : "";
+  const last = JSON.parse(localStorage.getItem("dockLaunch:" + tool.agentId) || "{}"), runOn = $("runOn");
+  const [accounts, providers] = await Promise.all([api("/v1/accounts"), tool.agentId === "claude" ? api("/v1/providers").catch(() => []) : []]);
+  runOn.replaceChildren(new Option(`${tool.name}: default login (its own sign-in)`, ""), ...accounts.filter((one) => one.agentId === tool.agentId).map((one) => new Option(`${tool.name}: ${one.name}`, "account:" + one.id)),
+    ...providers.map((one) => new Option(`${one.name}${one.hasKey ? "" : " (no key yet)"}`, "provider:" + one.id)));
+  runOn.value = [...runOn.options].some((option) => option.value === last.runOn) ? last.runOn : "";
+  const suggest = () => {
+    const provider = providers.find((one) => "provider:" + one.id === runOn.value);
+    $("models").replaceChildren(...(provider ? provider.models : MODELS[tool.agentId] || []).map((name) => new Option("", name)));
+    model.placeholder = provider ? provider.models[0] || "model" : "default";
+  };
+  runOn.onchange = () => { model.value = ""; suggest(); };
+  suggest();
   $("launchTitle").textContent = `New ${tool.name} in ${at().spaces.find((one) => one.id === workspaceId)?.name || "workspace"}`;
-  $("models").replaceChildren(...(MODELS[tool.agentId] || []).map((name) => new Option("", name)));
   model.value = last.model || "";
   extra.value = last.systemPrompt || "";
   dialog.returnValue = "";
   dialog.onclose = () => {
     if (dialog.returnValue !== "start") return;
-    const chosen = { model: model.value.trim(), systemPrompt: extra.value, accountId: account.value || undefined };
+    const [kind, id] = runOn.value.split(":"), chosen = { model: model.value.trim(), systemPrompt: extra.value, runOn: runOn.value };
     localStorage.setItem("dockLaunch:" + tool.agentId, JSON.stringify(chosen));
-    start({ agentId: tool.agentId, ...chosen }, workspaceId);
+    start({ agentId: tool.agentId, model: chosen.model, systemPrompt: chosen.systemPrompt, accountId: kind === "account" ? id : undefined, providerId: kind === "provider" ? id : undefined }, workspaceId);
   };
   dialog.showModal();
 });
@@ -706,7 +824,9 @@ $("space").onclose = guard(async () => {
 function usageCard() {
   const machine = at(), groups = new Map();
   for (const one of machine.usage?.sessions || []) {
-    const name = machine.sessions.find((session) => session.sessionId === one.sessionId)?.accountName || "default login";
+    const owner = machine.sessions.find((session) => session.sessionId === one.sessionId);
+    if (owner?.providerId) continue;
+    const name = owner?.accountName || "default login";
     if (!groups.has(name) || groups.get(name).observedAt < one.usage.observedAt) groups.set(name, one.usage);
   }
   const meter = (label, window) => {
@@ -783,7 +903,7 @@ async function refresh() {
     else if (session.live !== one.live || (session.live && !one.socket && homeOf(session).online)) { one.socket?.close(); one.connect(); }
   }
   const now = JSON.stringify([here, [...unfolded], [...machines.values()].map((machine) => [machine.name, machine.online, machine.spaces,
-    machine.sessions.map((one) => [one.sessionId, one.name, stateOf(one), modelOf(one), one.accountName, one.workspaceId, one.workingFolder, one.endedAt, Math.round(one.usage?.context?.used_percentage ?? -1)])])]);
+    machine.sessions.map((one) => [one.sessionId, one.name, stateOf(one), modelOf(one), one.accountName, one.workspaceId, one.workingFolder, one.endedAt, one.conversationTitle, one.providerName, Math.min(90, Math.floor((one.secondsSinceOutput || 0) / 60)), Math.round(one.usage?.context?.used_percentage ?? -1)])])]);
   if (tabs.some((id) => !byId(id))) layout(); else if (now !== drawn) chrome();
   drawn = now;
 }
@@ -796,6 +916,7 @@ async function mail() {
     } catch { machine.usage = null; }
   }));
   localStorage.setItem("dockInbox", JSON.stringify(inbox));
+  board();
   usageCard();
   drawer();
 }
@@ -908,12 +1029,50 @@ async function mcpPart(body) {
   draw();
 }
 
-async function discordPart(body) {
-  const warn = node("p", "bad"), box = Object.assign(node("input"), { type: "checkbox" }), row = node("label", "switch");
-  box.checked = (await api("/v1/settings", {})).discordPresence;
-  box.onchange = () => act(warn, async () => { box.checked = (await api("/v1/settings", { discordPresence: box.checked })).discordPresence; });
-  row.append(box, "Show MoonwakeDock as my activity in Discord");
-  body.append(row, node("p", "quiet", "Discord shows a card while the app runs. Nothing from your terminals is sent."), warn);
+async function toggle(body, label, key, machine, warn, hints = []) {
+  const box = Object.assign(node("input"), { type: "checkbox" }), row = node("label", "switch");
+  box.checked = !!(await api("/v1/settings", {}, machine))[key];
+  box.onchange = async () => {
+    const wanted = box.checked;
+    warn.textContent = "";
+    try { box.checked = !!(await api("/v1/settings", { [key]: wanted }, machine, true))[key]; } catch (error) { box.checked = !wanted; warn.textContent = error.message; }
+  };
+  row.append(box, label);
+  body.append(row, ...hints.map((hint) => node("p", "hintline", hint)));
+}
+async function generalPart(body) {
+  const warn = node("p", "bad"), state = await api("/v1/settings", {});
+  await toggle(body, "Start with Windows (in the tray)", "startWithWindows", at(), warn);
+  await toggle(body, "Show MoonwakeDock as my activity in Discord", "discordPresence", at(), warn, ["Discord shows a card while the app runs. Nothing from your terminals is sent."]);
+  body.append(warn, node("p", "version", `MoonwakeDock ${state.version || ""}`));
+}
+
+async function providersPart(body) {
+  const warn = node("p", "bad"), list = node("div", "rows"), editor = Object.assign(node("div"), { id: "editor" });
+  let known = await api("/v1/providers");
+  const edit = (provider) => {
+    const name = typed("Name", provider?.name), url = typed("Address of the Anthropic-format endpoint", provider?.baseUrl), key = Object.assign(typed(provider?.hasKey ? "Leave empty to keep the stored key" : "API key"), { type: "password" });
+    const models = Object.assign(node("textarea"), { rows: 4, spellcheck: false, placeholder: "One model name per line; the first is the default", value: (provider?.models || []).join("\n") });
+    const actions = node("div", "adder");
+    actions.append(button("Save", () => act(warn, async () => {
+      const wanted = models.value.split("\n").map((line) => line.trim()).filter(Boolean);
+      if (!name.value.trim() || !/^https?:\/\//.test(url.value.trim())) throw new Error("Give a name and an address that starts with http:// or https://");
+      if (!wanted.length) throw new Error("List at least one model name");
+      known = await api("/v1/providers", { ...(provider ? { id: provider.id } : {}), name: name.value.trim(), baseUrl: url.value.trim().replace(/\/+$/, ""), models: wanted, ...(key.value ? { apiKey: key.value } : {}) });
+      editor.replaceChildren();
+      draw();
+    }), "primary"), button("Cancel", () => editor.replaceChildren()));
+    if (!provider) actions.append(button("DeepSeek", () => { name.value = "DeepSeek"; url.value = "https://api.deepseek.com/anthropic"; models.focus(); }));
+    editor.replaceChildren(field("Name", name), field("Address", url), field("API key", key), field("Models", models), actions);
+    name.focus();
+  };
+  const draw = () => {
+    list.replaceChildren(...known.map((one) => line(one.name, `${one.baseUrl} \u00b7 ${one.models.length} model${one.models.length === 1 ? "" : "s"} \u00b7 ${one.hasKey ? "key " + MASK : "no key yet"}`, button("Edit", () => edit(one)),
+      button("Remove", () => act(warn, async () => { if (await ask(`Remove ${one.name}?`, { text: "Its stored key is deleted. Running sessions keep working until they end.", yes: "Remove" })) { known = await api("/v1/providers/delete", { id: one.id }); draw(); } })))));
+    if (!known.length) list.append(card("No providers yet. A provider is another service that speaks Claude's API, such as DeepSeek. Sessions started on it use its models and its key instead of your Claude login.", "Add a provider", () => edit(null)));
+  };
+  body.append(node("p", "", "Other services Claude Code can run on. You pick one in the New session dialog under Run on. A stored key is never shown again."), list, button("Add a provider", () => edit(null)), editor, warn);
+  draw();
 }
 
 async function machinesPart(body) {
@@ -941,27 +1100,36 @@ async function machinesPart(body) {
     }));
     list.firstChild.prepend(node("span", "dot waiting"));
   };
-  body.append(node("p", "", "Other computers that run MoonwakeDock. This window talks to each one directly, so it must be reachable on your network. Its token is the owner token from that machine."), list, button("Add a machine", () => edit(null)), editor, warn);
+  body.append(node("p", "", "Other computers that run MoonwakeDock. This window talks to each one directly, so it must be reachable on your network. Its token is the owner token from that machine."), list, button("Add a machine", () => edit(null)), editor);
+  body.append(node("h3", "sub", "This PC"));
+  await toggle(body, "Let other PCs on my network connect", "allowLan", local, warn, ["Windows will ask for permission to change the firewall.", "Takes effect after restarting MoonwakeDock."]);
+  body.append(warn);
   draw();
 }
 
-const SETTINGS = { Appearance: lookPart, Accounts: accountsPart, Skills: skillsPart, "MCP servers": mcpPart, Discord: discordPart, Machines: machinesPart };
-const PER_MACHINE = ["Accounts", "Skills", "MCP servers", "Discord"];
-let settingsPart = "Appearance";
+const SETTINGS = { General: generalPart, Appearance: lookPart, Accounts: accountsPart, Providers: providersPart, Skills: skillsPart, "MCP servers": mcpPart, Machines: machinesPart };
+const PER_MACHINE = ["General", "Accounts", "Providers", "Skills", "MCP servers"];
+let settingsPart = "General", settingsCount = {};
 function settings(part = settingsPart) {
   settingsPart = part;
-  $("setNav").replaceChildren(node("b", "", "Settings"), ...Object.keys(SETTINGS).map((name) => button(name, () => settings(name), name === part ? "on" : "")));
+  const entry = (name) => { const made = button("", () => settings(name), name === part ? "on" : ""); made.append(node("span", "", name), node("i", "", settingsCount[name] ?? "")); if (settingsCount[name] == null) made.lastChild.remove(); return made; };
+  $("setNav").replaceChildren(node("b", "", "Settings"), node("small", "", at().id === LOCAL ? "this PC" : at().name), ...Object.keys(SETTINGS).map(entry));
+  if (!$("settings").open) Promise.all([api("/v1/state"), api("/v1/providers").catch(() => [])]).then(([state, providers]) => {
+    settingsCount = { Accounts: state.accounts.length, Providers: providers.length, Skills: state.skillDirs.length, "MCP servers": state.mcpServers.length, Machines: machines.size - 1 };
+    if ($("settings").open) settings();
+  }).catch(() => {});
   const body = $("setBody");
-  body.replaceChildren(node("h3", "", PER_MACHINE.includes(part) && at().id !== LOCAL ? `${part} on ${at().name}` : part), node("p", "quiet", "Loading..."));
-  Promise.resolve().then(() => SETTINGS[part](body)).catch((error) => body.append(node("p", "bad", error.message))).finally(() => body.children[1]?.textContent === "Loading..." && body.children[1].remove());
+  const pane = node("div", "part"), wait = node("p", "quiet", "Loading...");
+  body.replaceChildren(node("h3", "", PER_MACHINE.includes(part) && at().id !== LOCAL ? `${part} on ${at().name}` : part), wait, pane);
+  Promise.resolve().then(() => SETTINGS[part](pane)).catch((error) => pane.append(node("p", "bad", error.message))).finally(() => wait.remove());
   if (!$("settings").open) $("settings").showModal();
 }
 $("lookButton").onclick = () => settings();
 $("setClose").onclick = () => $("settings").close();
 
 $("split").onclick = () => { split = !split; if (split && !panes[1]) panes[1] = tabs.find((id) => !panes.includes(id)) || null; layout(); };
-document.querySelectorAll(".pane").forEach((pane, index) => pane.addEventListener("pointerdown", () => { if (focus !== index) { focus = index; chrome(); } }));
-addEventListener("resize", refit);
+document.querySelectorAll(".pane").forEach((pane, index) => pane.addEventListener("pointerdown", () => aim(index)));
+addEventListener("resize", () => { refit(); board(); });
 addEventListener("focus", refit);
 new ResizeObserver(refit).observe($("panes"));
 document.addEventListener("pointerdown", (event) => { if (!$("menu").contains(event.target) && !event.target.closest(".space")) $("menu").hidden = true; });
@@ -971,7 +1139,7 @@ document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase(), focused = byId(panes[focus]), space = (focused?.machine === here && focused.workspaceId) || at().spaces[0]?.id;
   const done = { "\\": () => $("split").click(), p: () => $("text").focus(), i: () => toggleDrawer(), w: () => panes[focus] && closeTab(panes[focus]),
     n: () => (space ? launchMenu(space, $("tree").querySelector(".space") || $("addSpace")) : $("addSpace").click()),
-    arrowleft: () => split && open.get(panes[focus = 0])?.term.focus(), arrowright: () => split && open.get(panes[focus = 1])?.term.focus() }[key];
+    arrowleft: () => split && (aim(0), open.get(panes[0])?.term.focus()), arrowright: () => split && (aim(1), open.get(panes[1])?.term.focus()) }[key];
   const tab = /^[1-9]$/.test(key) && tabs[key - 1];
   if (!done && !tab) return;
   event.preventDefault();
@@ -979,9 +1147,10 @@ document.addEventListener("keydown", (event) => {
   chrome();
 });
 
-guard(async () => { await loadMachines(); await refresh(); layout(); await mail(); })();
+guard(async () => { await loadMachines(); await refresh(); layout(); open.get(panes[focus])?.term.focus(); await mail(); await browsers(); })();
 setInterval(refresh, 2000);
 setInterval(mail, 4000);
+setInterval(browsers, BROWSER_MS);
 </script>
 </body>
 </html>
