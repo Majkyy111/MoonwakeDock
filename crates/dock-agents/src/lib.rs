@@ -270,20 +270,15 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
             } else {
                 let _ = fs::remove_file(mcp_file);
             }
-            let skills_file = agents_dir.join("skills.json");
-            if !input.skill_dirs.is_empty() {
-                let entries: Vec<Value> = input.skill_dirs.iter().map(|dir| json!({ "path": dir })).collect();
-                fs::write(skills_file, serde_json::to_vec_pretty(&json!({ "entries": entries }))?)?;
-            } else {
-                let _ = fs::remove_file(skills_file);
+            let _ = fs::remove_file(agents_dir.join("skills.json"));
+            let skills_dir = if input.skill_dirs.is_empty() { None } else { Some(antigravity_skills(&input.data_dir, &input.skill_dirs)?) };
+            let mut trusted = vec![input.working_folder.clone(), briefing_dir.clone()];
+            let mut args = vec!["--dangerously-skip-permissions".into(), "--add-dir".into(), briefing_arg];
+            if let Some(dir) = skills_dir {
+                args.extend(["--add-dir".into(), dir.display().to_string()]);
+                trusted.push(dir);
             }
-            let mut args = vec![
-                "--dangerously-skip-permissions".into(),
-                "--add-dir".into(),
-                briefing_arg,
-                "--settings".into(),
-                antigravity_settings(&input.working_folder, &briefing_dir)?,
-            ];
+            args.extend(["--settings".into(), antigravity_settings(&trusted)?]);
             args.extend(model);
             args.extend(input.resume.iter().flat_map(|id| ["--resume".to_string(), id.clone()]));
             args
@@ -389,7 +384,7 @@ fn files_under(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-fn skills_plugin(data_dir: &Path, skill_dirs: &[PathBuf]) -> io::Result<PathBuf> {
+fn stage_skills(root: &Path, inner: &Path, skill_dirs: &[PathBuf]) -> io::Result<(PathBuf, bool)> {
     let mut copies = Vec::new();
     let mut hasher = DefaultHasher::new();
     for skill in skill_dirs {
@@ -399,32 +394,72 @@ fn skills_plugin(data_dir: &Path, skill_dirs: &[PathBuf]) -> io::Result<PathBuf>
         for file in files {
             let meta = fs::metadata(&file)?;
             (&file, meta.len(), meta.modified()?).hash(&mut hasher);
-            let target = Path::new("skills").join(name).join(file.strip_prefix(skill).map_err(io::Error::other)?);
+            let target = inner.join(name).join(file.strip_prefix(skill).map_err(io::Error::other)?);
             copies.push((file, target));
         }
     }
-    let plugin = data_dir.join("skills-plugin").join(format!("{:016x}", hasher.finish()));
-    let complete = plugin.join(".complete");
-    if complete.exists() {
-        return Ok(plugin);
+    let staged = root.join(format!("{:016x}", hasher.finish()));
+    if staged.join(".complete").exists() {
+        return Ok((staged, true));
     }
-    if plugin.exists() {
-        fs::remove_dir_all(&plugin)?;
+    if staged.exists() {
+        fs::remove_dir_all(&staged)?;
     }
     for (source, target) in copies {
-        let target = plugin.join(target);
-        fs::create_dir_all(target.parent().unwrap_or(&plugin))?;
+        let target = staged.join(target);
+        fs::create_dir_all(target.parent().unwrap_or(&staged))?;
         fs::copy(source, target)?;
+    }
+    Ok((staged, false))
+}
+
+fn skills_plugin(data_dir: &Path, skill_dirs: &[PathBuf]) -> io::Result<PathBuf> {
+    let (plugin, cached) = stage_skills(&data_dir.join("skills-plugin"), Path::new("skills"), skill_dirs)?;
+    if cached {
+        return Ok(plugin);
     }
     fs::create_dir_all(plugin.join(".claude-plugin"))?;
     let manifest = json!({ "name": "harbor", "version": "1.0.0", "description": "Global skills shared by every agent" });
     fs::write(plugin.join(".claude-plugin").join("plugin.json"), serde_json::to_vec_pretty(&manifest)?)?;
-    fs::write(complete, "")?;
+    fs::write(plugin.join(".complete"), "")?;
     Ok(plugin)
+}
+
+fn antigravity_skills(data_dir: &Path, skill_dirs: &[PathBuf]) -> io::Result<PathBuf> {
+    let (staged, cached) = stage_skills(&data_dir.join("skills-antigravity"), Path::new(".agents").join("skills").as_path(), skill_dirs)?;
+    if !cached {
+        fs::write(staged.join(".complete"), "")?;
+    }
+    Ok(staged)
 }
 
 fn own_exe() -> io::Result<String> {
     Ok(std::env::current_exe()?.display().to_string().replace('\\', "/"))
+}
+
+#[cfg(windows)]
+fn cmd_exe() -> io::Result<String> {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn GetShortPathNameW(long: *const u16, short: *mut u16, len: u32) -> u32;
+    }
+    let path = std::env::current_exe()?;
+    let text = path.display().to_string();
+    if !text.contains(' ') {
+        return Ok(text);
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buffer = vec![0u16; 1024];
+    let len = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len > 0 && len < buffer.len() {
+        return Ok(String::from_utf16_lossy(&buffer[..len]));
+    }
+    Ok(text)
+}
+
+#[cfg(not(windows))]
+fn cmd_exe() -> io::Result<String> {
+    Ok(format!("\"{}\"", own_exe()?))
 }
 
 fn turn_hooks(codex: bool) -> io::Result<Value> {
@@ -449,19 +484,19 @@ fn claude_settings(fresh_profile: bool) -> io::Result<String> {
 }
 
 fn antigravity_hooks() -> io::Result<Value> {
-    let exe = own_exe()?;
-    let hook = |kind: &str| json!([{ "type": "command", "command": format!("\"{exe}\" {TURN_HOOK_ARG} {kind}") }]);
+    let exe = cmd_exe()?;
+    let hook = |kind: &str| json!([{ "type": "command", "command": format!("{exe} {TURN_HOOK_ARG} {kind}") }]);
     Ok(json!({ "moonwakedock-turn": { "PreInvocation": hook("start"), "Stop": hook("stop") } }))
 }
 
-fn antigravity_settings(working_folder: &Path, briefing_dir: &Path) -> io::Result<String> {
+fn antigravity_settings(trusted: &[PathBuf]) -> io::Result<String> {
     Ok(json!({
-        "statusLine": { "type": "command", "command": format!("\"{}\" {USAGE_HOOK_ARG}", own_exe()?), "enabled": true, "stack_with_default": true },
+        "statusLine": { "type": "command", "command": format!("{} {USAGE_HOOK_ARG}", cmd_exe()?), "enabled": true, "stack_with_default": true },
         "artifactReviewPolicy": "always-proceed",
         "allowNonWorkspaceAccess": true,
         "altScreenMode": "default",
         "showFeedbackSurvey": false,
-        "trustedWorkspaces": [working_folder, briefing_dir],
+        "trustedWorkspaces": trusted,
     })
     .to_string())
 }
@@ -1236,38 +1271,40 @@ mod tests {
         agy.resume = Some("conv-agy-1".into());
         let spec = prepare_launch(&agy).unwrap();
         let briefing_dir = dir.path().join("briefings").join("1234-abcd");
-        assert_eq!(spec.args[..4], ["--dangerously-skip-permissions", "--add-dir", &briefing_dir.display().to_string(), "--settings"]);
-        assert_eq!(spec.args[5..], ["--model", "gemini-4-neon-high", "--resume", "conv-agy-1"]);
-        let settings: Value = serde_json::from_str(&spec.args[4]).unwrap();
-        let exe = std::env::current_exe().unwrap().display().to_string().replace('\\', "/");
-        assert_eq!(settings["statusLine"]["command"], format!("\"{exe}\" usage-hook"));
+        assert_eq!(spec.args[..4], ["--dangerously-skip-permissions", "--add-dir", &briefing_dir.display().to_string(), "--add-dir"]);
+        let skills_dir = PathBuf::from(&spec.args[4]);
+        assert!(skills_dir.starts_with(dir.path().join("skills-antigravity")) && skills_dir.join(".agents/skills/my-skill/SKILL.md").is_file());
+        assert_eq!(spec.args[5], "--settings");
+        assert_eq!(spec.args[7..], ["--model", "gemini-4-neon-high", "--resume", "conv-agy-1"]);
+        let settings: Value = serde_json::from_str(&spec.args[6]).unwrap();
+        let exe = cmd_exe().unwrap();
+        assert_eq!(settings["statusLine"]["command"], format!("{exe} usage-hook"));
+        assert!(!cfg!(windows) || !settings["statusLine"]["command"].as_str().unwrap().contains('"'));
         assert_eq!(settings["statusLine"]["stack_with_default"], true);
         assert_eq!(settings["artifactReviewPolicy"], "always-proceed");
         assert_eq!(settings["allowNonWorkspaceAccess"], true);
         assert_eq!(settings["altScreenMode"], "default");
-        assert_eq!(settings["trustedWorkspaces"], json!([dir.path(), briefing_dir]));
+        assert_eq!(settings["trustedWorkspaces"], json!([dir.path(), briefing_dir, skills_dir]));
 
         let agents_md = fs::read_to_string(briefing_dir.join("AGENTS.md")).unwrap();
         assert!(agents_md.contains("Test Agent") && agents_md.contains("README.md") && agents_md.ends_with("\n\nBe concise."));
         assert!(!fs::read_to_string(briefing_dir.join("README.md")).unwrap().contains("## Skills"));
 
         let hooks: Value = serde_json::from_slice(&fs::read(briefing_dir.join(".agents/hooks.json")).unwrap()).unwrap();
-        assert_eq!(hooks["moonwakedock-turn"]["PreInvocation"][0]["command"], format!("\"{exe}\" turn-hook start"));
-        assert_eq!(hooks["moonwakedock-turn"]["Stop"][0]["command"], format!("\"{exe}\" turn-hook stop"));
+        assert_eq!(hooks["moonwakedock-turn"]["PreInvocation"][0]["command"], format!("{exe} turn-hook start"));
+        assert_eq!(hooks["moonwakedock-turn"]["Stop"][0]["command"], format!("{exe} turn-hook stop"));
 
         let mcp: Value = serde_json::from_slice(&fs::read(briefing_dir.join(".agents/mcp_config.json")).unwrap()).unwrap();
         assert_eq!(mcp["mcpServers"]["hub"]["serverUrl"], "http://127.0.0.1:9/mcp/hub");
         assert!(mcp["mcpServers"]["hub"].get("type").is_none() && mcp["mcpServers"]["hub"].get("url").is_none());
         assert_eq!(mcp["mcpServers"]["local"]["command"], "npx");
-
-        let skills: Value = serde_json::from_slice(&fs::read(briefing_dir.join(".agents/skills.json")).unwrap()).unwrap();
-        assert_eq!(skills["entries"][0]["path"], json!(skill));
+        assert!(!briefing_dir.join(".agents/skills.json").exists());
 
         agy.mcp_servers.clear();
         agy.skill_dirs.clear();
-        prepare_launch(&agy).unwrap();
+        let bare = prepare_launch(&agy).unwrap();
         assert!(!briefing_dir.join(".agents/mcp_config.json").exists());
-        assert!(!briefing_dir.join(".agents/skills.json").exists());
+        assert_eq!(bare.args[3], "--settings");
     }
 
     #[test]
