@@ -1,7 +1,7 @@
 # MoonwakeDock
 
 MoonwakeDock is a Windows program for running several coding agents side by side.
-Each agent is a real terminal (Claude Code, Codex or a plain shell) in its own tab, started in a folder you choose.
+Each agent is a real terminal (Claude Code, Antigravity, Codex or a plain shell) in its own tab, started in a folder you choose.
 One small engine runs the terminals; the window is only a view of it, so closing the window to the tray stops nothing.
 
 ## What it does
@@ -42,7 +42,7 @@ Measured on 28 November 2026 with the 0.1.0 release build on the development PC 
 
 ## Install
 
-1. Install [Claude Code](https://claude.com/claude-code) (and Codex if you use it) and sign in once. The native installer and the npm package both work; when both are on PATH, MoonwakeDock uses the native one.
+1. Install [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google) (`agy`), or Codex and sign in once. The native installer and the npm package both work; when both are on PATH, MoonwakeDock uses the native one.
 2. Put `MoonwakeDock.exe` and `WebView2Loader.dll` in the same folder and run `MoonwakeDock.exe --install`. It copies itself and the DLL to `%LOCALAPPDATA%\Programs\MoonwakeDock`, adds a Start menu entry and an entry under Apps in Windows Settings. No administrator rights are needed.
 
 The exe and `WebView2Loader.dll` always travel together: without the DLL beside it, Windows refuses to start the exe at all (error 0xC0000135), before MoonwakeDock can show any message, and that includes `--install`. When you copy the program anywhere, take both files.

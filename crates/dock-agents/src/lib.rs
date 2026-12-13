@@ -1,4 +1,5 @@
 use dock_term::SpawnSpec;
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -31,6 +32,8 @@ pub struct Usage {
     pub rate_limits: RateLimits,
     pub context: Option<ContextUsage>,
     pub transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     pub model: Option<String>,
     #[serde(rename = "observedAt")]
     pub observed_at: u64,
@@ -108,6 +111,7 @@ const PS_VERSION: &[&str] = &["-NoProfile", "-Command", "$PSVersionTable.PSVersi
 #[cfg(windows)]
 const CANDIDATES: &[(&str, &str, &str, &[&str])] = &[
     ("claude", "Claude Code", "claude", &["--version"]),
+    ("antigravity", "Antigravity", "agy", &["--version"]),
     ("codex", "Codex", "codex", &["--version"]),
     ("shell", "PowerShell 7", "pwsh", PS_VERSION),
     ("shell", "Windows PowerShell", "powershell", PS_VERSION),
@@ -116,6 +120,7 @@ const CANDIDATES: &[(&str, &str, &str, &[&str])] = &[
 #[cfg(not(windows))]
 const CANDIDATES: &[(&str, &str, &str, &[&str])] = &[
     ("claude", "Claude Code", "claude", &["--version"]),
+    ("antigravity", "Antigravity", "agy", &["--version"]),
     ("codex", "Codex", "codex", &["--version"]),
     ("shell", "bash", "bash", &["--version"]),
     ("shell", "sh", "sh", &[]),
@@ -249,6 +254,37 @@ pub fn prepare_launch(input: &LaunchInput) -> io::Result<SpawnSpec> {
             if !input.skill_dirs.is_empty() {
                 args.extend(["--plugin-dir".into(), skills_plugin(&input.data_dir, &input.skill_dirs)?.display().to_string()]);
             }
+            args.extend(input.resume.iter().flat_map(|id| ["--resume".to_string(), id.clone()]));
+            args
+        }
+        "antigravity" => {
+            let agents_dir = briefing_dir.join(".agents");
+            fs::create_dir_all(&agents_dir)?;
+            let instructions = [Some(intro(input, &readme)), input.system_prompt.clone()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+            fs::write(briefing_dir.join("AGENTS.md"), instructions)?;
+            fs::write(agents_dir.join("hooks.json"), serde_json::to_vec_pretty(&antigravity_hooks()?)?)?;
+            let mcp_file = agents_dir.join("mcp_config.json");
+            if !input.mcp_servers.is_empty() {
+                let servers: serde_json::Map<String, Value> = input.mcp_servers.iter().map(|(name, server)| (name.clone(), antigravity_server(server))).collect();
+                fs::write(mcp_file, serde_json::to_vec_pretty(&json!({ "mcpServers": servers }))?)?;
+            } else {
+                let _ = fs::remove_file(mcp_file);
+            }
+            let skills_file = agents_dir.join("skills.json");
+            if !input.skill_dirs.is_empty() {
+                let entries: Vec<Value> = input.skill_dirs.iter().map(|dir| json!({ "path": dir })).collect();
+                fs::write(skills_file, serde_json::to_vec_pretty(&json!({ "entries": entries }))?)?;
+            } else {
+                let _ = fs::remove_file(skills_file);
+            }
+            let mut args = vec![
+                "--dangerously-skip-permissions".into(),
+                "--add-dir".into(),
+                briefing_arg,
+                "--settings".into(),
+                antigravity_settings(&input.working_folder, &briefing_dir)?,
+            ];
+            args.extend(model);
             args.extend(input.resume.iter().flat_map(|id| ["--resume".to_string(), id.clone()]));
             args
         }
@@ -412,6 +448,40 @@ fn claude_settings(fresh_profile: bool) -> io::Result<String> {
     Ok(settings.to_string())
 }
 
+fn antigravity_hooks() -> io::Result<Value> {
+    let exe = own_exe()?;
+    let hook = |kind: &str| json!([{ "type": "command", "command": format!("\"{exe}\" {TURN_HOOK_ARG} {kind}") }]);
+    Ok(json!({ "moonwakedock-turn": { "PreInvocation": hook("start"), "Stop": hook("stop") } }))
+}
+
+fn antigravity_settings(working_folder: &Path, briefing_dir: &Path) -> io::Result<String> {
+    Ok(json!({
+        "statusLine": { "type": "command", "command": format!("\"{}\" {USAGE_HOOK_ARG}", own_exe()?), "enabled": true, "stack_with_default": true },
+        "artifactReviewPolicy": "always-proceed",
+        "allowNonWorkspaceAccess": true,
+        "altScreenMode": "default",
+        "showFeedbackSurvey": false,
+        "trustedWorkspaces": [working_folder, briefing_dir],
+    })
+    .to_string())
+}
+
+fn antigravity_server(server: &Value) -> Value {
+    let Some(map) = server.as_object() else { return server.clone() };
+    let mut out = serde_json::Map::new();
+    for (key, value) in map {
+        if key == "type" || value.is_null() {
+            continue;
+        }
+        if key == "url" && !map.contains_key("serverUrl") {
+            out.insert("serverUrl".into(), value.clone());
+        } else {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(out)
+}
+
 fn seed_profile(dir: &Path, working_folder: &Path) -> io::Result<()> {
     let file = dir.join(".claude.json");
     let mut config: Value = fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
@@ -448,16 +518,44 @@ fn codex_server(server: &Value, api_token: &str) -> Value {
     entry
 }
 
-pub fn turn_hook(kind: &str, payload: impl Read, env: impl Fn(&str) -> Option<String>) -> io::Result<()> {
+pub fn turn_hook(kind: &str, payload: impl Read, env: impl Fn(&str) -> Option<String>) -> io::Result<bool> {
     if let Some(file) = env("DOCK_TURN_FILE") {
         record_turn(kind, Path::new(&file))?;
     }
     let data: Value = serde_json::from_reader(payload.take(1 << 20)).unwrap_or_default();
+    if data.get("hookEventName").is_some() {
+        if let Some(file) = env("DOCK_USAGE_FILE") {
+            record_antigravity_hook(&data, Path::new(&file))?;
+        }
+        return Ok(true);
+    }
     let rollout = data["transcript_path"].as_str().filter(|path| Path::new(path).file_name().is_some_and(|name| name.to_string_lossy().starts_with("rollout-")));
     match (rollout, env("DOCK_USAGE_FILE")) {
-        (Some(rollout), Some(file)) => record_codex_usage(Path::new(rollout), data["model"].as_str(), Path::new(&file)),
-        _ => Ok(()),
+        (Some(rollout), Some(file)) => record_codex_usage(Path::new(rollout), data["model"].as_str(), Path::new(&file))?,
+        _ => {}
     }
+    Ok(false)
+}
+
+fn record_antigravity_hook(data: &Value, usage_file: &Path) -> io::Result<()> {
+    let conversation_id = data["conversationId"].as_str().filter(|id| !id.is_empty()).map(str::to_string);
+    let transcript = data["transcriptPath"].as_str().filter(|path| !path.is_empty()).map(str::to_string);
+    let model = data["modelName"].as_str().filter(|name| !name.is_empty()).map(str::to_string);
+    if conversation_id.is_none() && transcript.is_none() && model.is_none() {
+        return Ok(());
+    }
+    let mut usage = read_usage(usage_file).unwrap_or_default();
+    if conversation_id.is_some() {
+        usage.conversation_id = conversation_id;
+    }
+    if transcript.is_some() {
+        usage.transcript = transcript;
+    }
+    if model.is_some() {
+        usage.model = model;
+    }
+    usage.observed_at = now_millis();
+    write_atomic(usage_file, &serde_json::to_vec(&usage)?)
 }
 
 fn record_codex_usage(rollout: &Path, model: Option<&str>, usage_file: &Path) -> io::Result<()> {
@@ -486,6 +584,7 @@ fn record_codex_usage(rollout: &Path, model: Option<&str>, usage_file: &Path) ->
             context_window_size,
         }),
         transcript: Some(rollout.display().to_string()),
+        conversation_id: None,
         model: model.map(str::to_string),
         observed_at: now_millis(),
     };
@@ -498,7 +597,42 @@ pub fn usage_hook(payload: impl Read, env: impl Fn(&str) -> Option<String>) -> i
     if let Some(file) = env("DOCK_USAGE_FILE") {
         record_usage(&data[..], Path::new(&file))?;
     }
+    if let Some(file) = env("DOCK_TURN_FILE") {
+        if let Ok(parsed) = serde_json::from_slice::<Value>(&data) {
+            if let Some(state) = parsed["agent_state"].as_str() {
+                let kind = if matches!(state, "working" | "tool_use") { "start" } else { "stop" };
+                let _ = record_turn(kind, Path::new(&file));
+            }
+        }
+    }
     Ok(())
+}
+
+fn antigravity_quota(quota: &Value) -> RateLimits {
+    let Some(buckets) = quota.as_object() else { return RateLimits::default() };
+    let now_secs = (now_millis() / 1000) as i64;
+    let mut limits = RateLimits::default();
+    for (name, bucket) in buckets {
+        if bucket["disabled"] == true {
+            continue;
+        }
+        let Some(remaining) = bucket["remaining_fraction"].as_f64().filter(|fraction| (0.0..=1.0).contains(fraction)) else { continue };
+        let used_percentage = ((1.0 - remaining) * 100.0).clamp(0.0, 100.0);
+        let reset_in = bucket["reset_in_seconds"].as_i64();
+        let resets_at = bucket["reset_time"]
+            .as_str()
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.timestamp())
+            .or_else(|| reset_in.map(|seconds| now_secs + seconds))
+            .unwrap_or(0);
+        let lower = name.to_ascii_lowercase();
+        let weekly = lower.contains("week") || lower.contains("7d") || reset_in.is_some_and(|seconds| seconds > 21_600);
+        let slot = if weekly { &mut limits.seven_day } else { &mut limits.five_hour };
+        if slot.as_ref().is_none_or(|existing| used_percentage > existing.used_percentage) {
+            *slot = Some(RateWindow { used_percentage, resets_at });
+        }
+    }
+    limits
 }
 
 pub fn record_usage(payload: impl Read, usage_file: &Path) -> io::Result<()> {
@@ -508,9 +642,14 @@ pub fn record_usage(payload: impl Read, usage_file: &Path) -> io::Result<()> {
         let used_percentage = window["used_percentage"].as_f64().filter(|percent| (0.0..=100.0).contains(percent))?;
         Some(RateWindow { used_percentage, resets_at: window["resets_at"].as_i64()? })
     };
+    let rate_limits = if data.get("rate_limits").is_some() {
+        RateLimits { five_hour: window("five_hour"), seven_day: window("seven_day") }
+    } else {
+        antigravity_quota(&data["quota"])
+    };
     let context_window = &data["context_window"];
     let usage = Usage {
-        rate_limits: RateLimits { five_hour: window("five_hour"), seven_day: window("seven_day") },
+        rate_limits,
         context: context_window["context_window_size"].as_u64().filter(|size| *size > 0).map(|context_window_size| ContextUsage {
             used_percentage: context_window["used_percentage"].as_f64(),
             used_tokens: context_window["current_usage"].as_object().map(|current| {
@@ -518,8 +657,9 @@ pub fn record_usage(payload: impl Read, usage_file: &Path) -> io::Result<()> {
             }),
             context_window_size,
         }),
-        transcript: data["transcript_path"].as_str().map(str::to_string),
-        model: data["model"]["id"].as_str().map(str::to_string),
+        transcript: data["transcript_path"].as_str().filter(|path| !path.is_empty()).map(str::to_string),
+        conversation_id: data["conversation_id"].as_str().filter(|id| !id.is_empty()).map(str::to_string),
+        model: data["model"]["id"].as_str().filter(|id| !id.is_empty()).or_else(|| data["model"]["display_name"].as_str().filter(|name| !name.is_empty())).map(str::to_string),
         observed_at: now_millis(),
     };
     write_atomic(usage_file, &serde_json::to_vec(&usage)?)
@@ -563,7 +703,7 @@ fn intro(input: &LaunchInput, readme: &Path) -> String {
 }
 
 fn skills_section(input: &LaunchInput) -> String {
-    if input.agent_id == "claude" || input.skill_dirs.is_empty() {
+    if matches!(input.agent_id.as_str(), "claude" | "antigravity") || input.skill_dirs.is_empty() {
         return String::new();
     }
     let line = |dir: &PathBuf| {
@@ -598,8 +738,13 @@ Base URL in DOCK_API_URL; send the Authorization header as the word Bearer, a sp
 Your session is also described by DOCK_SESSION_ID, DOCK_SESSION_NAME, DOCK_WORKSPACE_ID, DOCK_WORKSPACE_NAME and DOCK_WORKING_FOLDER; every DOCK_ variable is also set under its HARBOR_ name, so tools written for Agent Harbor keep working.
 - GET /v1/agents: every agent. GET /v1/terminals?lines=8: everyone's screen and status.
 - POST /v1/prompt {{\"toSessionId\":\"ID\",\"text\":\"TASK\"}}: a task typed in when they are idle.
-- POST /v1/messages {{\"toSessionId\":\"ID\",\"text\":\"NOTE\"}}: a message delivered at once. GET /v1/messages: your inbox.
+- POST /v1/messages {{\"toSessionId\":\"ID\",\"text\":\"NOTE\"}}: a message typed in when they are idle; agents never interrupt each other. GET /v1/messages: your inbox.
 - POST /v1/terminal/input {{\"toSessionId\":\"ID\",\"text\":\"/clear\"}}: types text or keys and presses Enter.
+
+## Browser
+Your workspace has its own browser (logins persist); prefer it for web tasks. Other agents in the workspace share it, so pass tabId or newTab when you work beside them.
+- POST /v1/browser {{\"action\":\"navigate\",\"url\":\"...\"}}, then GET /v1/browser/snapshot for the page text and element refs, then {{\"action\":\"click\",\"ref\":\"e3\"}} or {{\"action\":\"type\",\"ref\":\"e4\",\"text\":\"...\"}}. GET /v1/browser/screenshot to look. GET /v1 lists every action.
+- Need the user to log in, enter 2FA or solve a captcha? POST /v1/browser {{\"action\":\"ask\",\"reason\":\"Log in to GitHub\",\"url\":\"https://github.com/login\"}}, then end your turn; a message arrives when they click Done. Never ask for passwords in chat.
 ",
         name = input.session_name,
         id = input.session_id,
@@ -1069,8 +1214,108 @@ mod tests {
         assert!(spec.env.iter().any(|(key, value)| key == "CLAUDE_CONFIG_DIR" && value.ends_with("127.0.0.1-8872")));
         launch.agent_id = "codex".into();
         assert_eq!(prepare_launch(&launch).err().map(|error| error.kind()), Some(ErrorKind::Unsupported));
+        launch.agent_id = "antigravity".into();
+        assert_eq!(prepare_launch(&launch).err().map(|error| error.kind()), Some(ErrorKind::Unsupported));
         for name in ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
             std::env::remove_var(name);
         }
+    }
+
+    #[test]
+    fn prepare_launch_antigravity_writes_rules_hooks_mcp_skills_and_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("my-skill");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: my-skill\ndescription: \"Test\"\n---\n").unwrap();
+        let mut agy = input("antigravity", dir.path(), PathBuf::from("agy"));
+        agy.model = Some("gemini-4-neon-high".into());
+        agy.system_prompt = Some("Be concise.".into());
+        agy.skill_dirs = vec![skill.clone()];
+        agy.mcp_servers.insert("hub".into(), json!({ "type": "http", "url": "http://127.0.0.1:9/mcp/hub", "headers": { "Authorization": "Bearer secret-token-xyz" } }));
+        agy.mcp_servers.insert("local".into(), json!({ "type": "stdio", "command": "npx", "args": ["srv"] }));
+        agy.resume = Some("conv-agy-1".into());
+        let spec = prepare_launch(&agy).unwrap();
+        let briefing_dir = dir.path().join("briefings").join("1234-abcd");
+        assert_eq!(spec.args[..4], ["--dangerously-skip-permissions", "--add-dir", &briefing_dir.display().to_string(), "--settings"]);
+        assert_eq!(spec.args[5..], ["--model", "gemini-4-neon-high", "--resume", "conv-agy-1"]);
+        let settings: Value = serde_json::from_str(&spec.args[4]).unwrap();
+        let exe = std::env::current_exe().unwrap().display().to_string().replace('\\', "/");
+        assert_eq!(settings["statusLine"]["command"], format!("\"{exe}\" usage-hook"));
+        assert_eq!(settings["statusLine"]["stack_with_default"], true);
+        assert_eq!(settings["artifactReviewPolicy"], "always-proceed");
+        assert_eq!(settings["allowNonWorkspaceAccess"], true);
+        assert_eq!(settings["altScreenMode"], "default");
+        assert_eq!(settings["trustedWorkspaces"], json!([dir.path(), briefing_dir]));
+
+        let agents_md = fs::read_to_string(briefing_dir.join("AGENTS.md")).unwrap();
+        assert!(agents_md.contains("Test Agent") && agents_md.contains("README.md") && agents_md.ends_with("\n\nBe concise."));
+        assert!(!fs::read_to_string(briefing_dir.join("README.md")).unwrap().contains("## Skills"));
+
+        let hooks: Value = serde_json::from_slice(&fs::read(briefing_dir.join(".agents/hooks.json")).unwrap()).unwrap();
+        assert_eq!(hooks["moonwakedock-turn"]["PreInvocation"][0]["command"], format!("\"{exe}\" turn-hook start"));
+        assert_eq!(hooks["moonwakedock-turn"]["Stop"][0]["command"], format!("\"{exe}\" turn-hook stop"));
+
+        let mcp: Value = serde_json::from_slice(&fs::read(briefing_dir.join(".agents/mcp_config.json")).unwrap()).unwrap();
+        assert_eq!(mcp["mcpServers"]["hub"]["serverUrl"], "http://127.0.0.1:9/mcp/hub");
+        assert!(mcp["mcpServers"]["hub"].get("type").is_none() && mcp["mcpServers"]["hub"].get("url").is_none());
+        assert_eq!(mcp["mcpServers"]["local"]["command"], "npx");
+
+        let skills: Value = serde_json::from_slice(&fs::read(briefing_dir.join(".agents/skills.json")).unwrap()).unwrap();
+        assert_eq!(skills["entries"][0]["path"], json!(skill));
+
+        agy.mcp_servers.clear();
+        agy.skill_dirs.clear();
+        prepare_launch(&agy).unwrap();
+        assert!(!briefing_dir.join(".agents/mcp_config.json").exists());
+        assert!(!briefing_dir.join(".agents/skills.json").exists());
+    }
+
+    #[test]
+    fn antigravity_statusline_and_hooks_record_usage_quota_conversation_and_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (usage_file, turn_file) = (dir.path().join("u.json"), dir.path().join("t.json"));
+        let vars = [("DOCK_USAGE_FILE", usage_file.display().to_string()), ("DOCK_TURN_FILE", turn_file.display().to_string())];
+        let env = |key: &str| vars.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone());
+        let status = json!({
+            "product": "antigravity",
+            "conversation_id": "12345678-abcd-ef01-2345-6789abcdef01",
+            "transcript_path": "C:/Users/me/.gemini/antigravity-cli/brain/12345678-abcd-ef01-2345-6789abcdef01/.system_generated/logs/transcript.jsonl",
+            "model": { "id": "Gemini 4 Neon (High)", "display_name": "Gemini 4 Neon (High)", "effort": "high" },
+            "context_window": { "context_window_size": 524288, "used_percentage": 12.5, "current_usage": { "input_tokens": 50000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 15536 } },
+            "quota": {
+                "gemini-5h": { "remaining_fraction": 0.75, "reset_time": "2026-12-13T18:00:00Z", "reset_in_seconds": 7200 },
+                "gemini-weekly": { "remaining_fraction": 0.9, "reset_time": "2026-12-20T00:00:00Z", "reset_in_seconds": 560000 },
+                "disabled-bucket": { "remaining_fraction": 0.0, "disabled": true }
+            },
+            "agent_state": "working"
+        })
+        .to_string();
+        usage_hook(status.as_bytes(), env).unwrap();
+        let read = read_usage(&usage_file).unwrap();
+        assert_eq!(read.conversation_id.as_deref(), Some("12345678-abcd-ef01-2345-6789abcdef01"));
+        assert_eq!(read.model.as_deref(), Some("Gemini 4 Neon (High)"));
+        assert_eq!(read.context.unwrap().used_tokens, Some(65536));
+        assert!((read.rate_limits.five_hour.as_ref().unwrap().used_percentage - 25.0).abs() < 1e-6);
+        assert!((read.rate_limits.seven_day.as_ref().unwrap().used_percentage - 10.0).abs() < 1e-6);
+        assert_eq!(read_turn(&turn_file).map(|turn| turn.working), Some(true));
+
+        let idle = json!({ "product": "antigravity", "conversation_id": "", "agent_state": "idle" }).to_string();
+        usage_hook(idle.as_bytes(), env).unwrap();
+        assert_eq!(read_turn(&turn_file).map(|turn| turn.working), Some(false));
+        assert_eq!(read_usage(&usage_file).unwrap().conversation_id, None);
+
+        let hook_payload = json!({
+            "hookEventName": "PreInvocation",
+            "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+            "transcriptPath": "C:/brain/ec33ebf9/transcript.jsonl",
+            "modelName": "gemini-4-neon-high"
+        })
+        .to_string();
+        assert_eq!(turn_hook("start", hook_payload.as_bytes(), env).unwrap(), true);
+        assert_eq!(read_turn(&turn_file).map(|turn| turn.working), Some(true));
+        let hooked = read_usage(&usage_file).unwrap();
+        assert_eq!(hooked.conversation_id.as_deref(), Some("ec33ebf9-0cba-4100-8142-c61503f6c587"));
+        assert_eq!(hooked.model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(turn_hook("stop", r#"{"hook_event_name":"Stop"}"#.as_bytes(), env).unwrap(), false);
     }
 }

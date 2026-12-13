@@ -231,6 +231,14 @@
 
   #note { position: fixed; inset: auto auto 72px 50%; margin: 0; border: 0; transform: translateX(-50%); z-index: 8; padding: 8px 16px; border-radius: 999px; color: var(--needs); animation: rise .2s var(--ease); }
 
+  #asks { position: fixed; right: var(--gap); top: var(--gap); width: 340px; display: grid; gap: 8px; z-index: 6; }
+  .ask { display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--panel); animation: slide .2s var(--ease); box-shadow: var(--glass-edge), 0 0 22px -8px var(--needs); }
+  .ask .top { display: flex; align-items: center; gap: 8px; color: var(--needs); font-weight: 650; }
+  .ask .top svg { flex: none; width: 14px; height: 14px; }
+  .ask p { margin: 0; font-size: 13.5px; user-select: text; }
+  .ask small { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ask .row { display: flex; justify-content: flex-end; gap: 6px; }
+  .ask .row button { height: 28px; padding: 0 12px; }
   #drawer { position: fixed; right: var(--gap); top: var(--gap); bottom: var(--gap); width: 380px; display: flex; flex-direction: column; z-index: 5; overflow: hidden; animation: slide .2s var(--ease); }
   #drawer h4 { margin: 0; padding: 12px 10px 8px 16px; display: flex; align-items: center; }
   #drawer h4 span { flex: 1; }
@@ -357,6 +365,7 @@
 </main>
 <div id="note" class="glass" popover="manual"></div>
 <div id="pick" class="glass" popover="manual"></div>
+<aside id="asks" hidden></aside>
 <aside id="drawer" class="glass" hidden>
   <h4><span>Inbox</span><button class="x" id="drawerClose" title="Close (Esc)">×</button></h4>
   <div class="list" id="inboxList"></div>
@@ -378,9 +387,9 @@
       <input id="model" placeholder="default" autocomplete="off" spellcheck="false">
       <datalist id="models"></datalist>
     </label>
-    <label>System prompt (replaces the default)
+    <label><span id="extraLabel">System prompt (replaces the default)</span>
       <textarea id="extra" rows="8" placeholder="Empty = Claude Code's normal behaviour"></textarea>
-      <small>Empty = Claude Code's normal behaviour. Your prompt should say how to work; the default instructions are gone.</small>
+      <small id="extraHint">Empty = Claude Code's normal behaviour. Your prompt should say how to work; the default instructions are gone.</small>
     </label>
     <div class="adder">
       <button type="button" id="promptPick">Load the prompt from a file</button>
@@ -429,7 +438,7 @@
 const $ = (id) => document.getElementById(id);
 const CLEAR_KEYS = ["\x0b", "\x15"], CLEAR_ROUNDS = 30, CLEAR_GAP_MS = 6;
 const STATE_TEXT = { working: "working", waiting: "waiting", needs: "needs you", ended: "ended", resuming: "resuming" };
-const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
+const MODELS = { claude: ["opus", "sonnet", "haiku", "fable"], antigravity: ["Orchestrator (Neon)", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-4-hydrogen-medium", "claude-opus-5-5-thinking", "claude-sonnet-5-5-thinking"], codex: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] };
 const DEFAULT_ACCENT = "#9fb7ff", IMAGE_EDGE = 1920, LOCAL = "", ANSWER_MS = 8000, RETRY_OFFLINE_MS = 10000, ENDED_SHOWN = 40, EARLY_KEYS = 256, REPLAY_FRAMES = 2, REPLAY_LIMIT_MS = 3000, CURSOR_REPORT = /\x1b\[\d+;\d+R/g, TERMINAL_REPLY = /^(\x1b\[[?>]?[\d;]*[Rc]|\x1b\[[IO])+$/, ROOMY_WIDTH = 1500;
 const MAX_TILES = 9, TILE_MIN_W = 300, TILE_MIN_H = 150, EDGE_DROP = 48;
 const ZOOM_ICON = '<svg viewBox="0 0 12 12"><path d="M7 1.5h3.5V5M5 10.5H1.5V7M10.5 1.5 7 5M1.5 10.5 5 7" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
@@ -564,7 +573,7 @@ const homeOf = (session) => machines.get(session.machine) || machines.get(LOCAL)
 const resuming = (session) => !session.live && session.status === "resuming";
 const stateOf = (session) => (resuming(session) ? "resuming" : !session.live ? "ended" : session.needsUser ? "needs" : session.status);
 const modelOf = (session) => session.model || session.agentId;
-const shortModel = (session) => modelOf(session).replace(/^claude-/, "");
+const shortModel = (session) => modelOf(session).replace(/^claude-/, "").replace(/^Gemini /, "");
 const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const day = (seconds) => new Date(seconds * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
 const remember = () => localStorage.setItem("dockLayout", JSON.stringify({ tabs, tiles, focus, arrange, zoomed, custom }));
@@ -661,6 +670,15 @@ function attach(id) {
     if (term.hasSelection()) copy(term);
     else if (one.socket) navigator.clipboard.readText().then((text) => text && term.paste(text)).catch(() => note("Paste was blocked; use Ctrl+V"));
   });
+  el.addEventListener("paste", (event) => {
+    const image = [...event.clipboardData.files].find((file) => file.type.startsWith("image/"));
+    if (!image || event.clipboardData.getData("text/plain") || !one.socket) return;
+    event.preventDefault();
+    event.stopPropagation();
+    fetch(`${through(homeOf(byId(id)))}/v1/terminal/image?id=${id}`, { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": image.type }, body: image, signal: AbortSignal.timeout(ANSWER_MS) })
+      .then(async (reply) => { if (!reply.ok) throw new Error((await reply.json().catch(() => ({}))).error || reply.statusText); const { path } = await reply.json(); term.paste((/\s/.test(path) ? `"${path}"` : path) + " "); })
+      .catch((error) => note(`The image could not be pasted: ${error.message}`));
+  }, true);
   el.addEventListener("focusin", () => aim(tiles.indexOf(id)));
   one.connect();
   open.set(id, one);
@@ -881,7 +899,7 @@ function sessionRow(session) {
   return press(row, () => show(session.sessionId), `${session.name} · ${modelOf(session)} · ${STATE_TEXT[state]}\n${session.workingFolder}${!session.live && session.endedReason ? "\n" + session.endedReason : ""}`);
 }
 
-const browserOf = (machine, space) => machine.browsers.get(space.id);
+const browserOf = (machine, space) => machine.browsers.get(space.id), seenAsks = new Set();
 const webDo = guard(async (space, action, machine = at()) => {
   if (action === "show" && !browserOf(machine, space)?.open) await api("/v1/browser", { workspaceId: space.id, action: "navigate", url: "about:blank" }, machine);
   await api("/v1/browser", { workspaceId: space.id, action }, machine);
@@ -920,7 +938,25 @@ async function browsers() {
   if (!machine.online || document.hidden) return;
   await Promise.all(machine.spaces.map(async (space) => { try { machine.browsers.set(space.id, await api(`/v1/browser?workspaceId=${space.id}`, null, machine)); } catch { machine.browsers.delete(space.id); } }));
   const now = JSON.stringify([...machine.browsers]);
-  if (now !== machine.browsersDrawn) { machine.browsersDrawn = now; drawn = ""; drawChrome(); }
+  if (now !== machine.browsersDrawn) { machine.browsersDrawn = now; drawn = ""; drawChrome(); drawAsks(machine); }
+}
+const askDo = guard(async (machine, space, op) => {
+  await api("/v1/browser", { workspaceId: space.id, action: "ask", op }, machine);
+  if (browserOf(machine, space)?.visible) await api("/v1/browser", { workspaceId: space.id, action: "hide" }, machine);
+  await browsers();
+});
+function drawAsks(machine) {
+  const asking = machine.spaces.filter((space) => browserOf(machine, space)?.ask), box = $("asks");
+  for (const space of asking) { const ask = browserOf(machine, space).ask, key = `${space.id}@${ask.at}`; if (!seenAsks.has(key)) { seenAsks.add(key); note(`${ask.fromName || "An agent"} needs you in the browser`); } }
+  box.hidden = !asking.length;
+  box.replaceChildren(...asking.map((space) => {
+    const ask = browserOf(machine, space).ask, card = node("div", "ask glass"), top = node("div", "top"), row = node("div", "row");
+    top.innerHTML = GLOBE;
+    top.append(node("span", "", `${ask.fromName || "An agent"} needs you · ${space.name}`));
+    row.append(button("Cancel", () => askDo(machine, space, "cancel")), button("Open browser", () => webDo(space, "show", machine)), button("Done", () => askDo(machine, space, "done"), "primary"));
+    card.append(top, node("p", "", ask.reason), ...(ask.url ? [Object.assign(node("small", "", ask.url), { title: ask.url })] : []), row);
+    return card;
+  }));
 }
 
 function drawChrome() {
@@ -1060,6 +1096,10 @@ const configure = guard(async (tool, workspaceId) => {
   runOn.onchange = () => { model.value = ""; suggest(); };
   suggest();
   $("launchTitle").textContent = `New ${tool.name} in ${at().spaces.find((one) => one.id === workspaceId)?.name || "workspace"}`;
+  const replaces = tool.agentId === "claude";
+  $("extraLabel").textContent = replaces ? "System prompt (replaces the default)" : "Extra instructions (added to the default)";
+  extra.placeholder = `Empty = ${tool.name}'s normal behaviour`;
+  $("extraHint").textContent = replaces ? "Empty = Claude Code's normal behaviour. Your prompt should say how to work; the default instructions are gone." : `Empty = ${tool.name}'s normal behaviour. Added to ${tool.name}'s own instructions.`;
   $("sessionName").value = $("promptName").textContent = "";
   model.value = last.model || "";
   extra.value = last.systemPrompt || "";
@@ -1110,7 +1150,7 @@ function usageCard() {
   for (const one of machine.usage?.sessions || []) {
     const owner = machine.sessions.find((session) => session.sessionId === one.sessionId);
     if (owner?.providerId) continue;
-    const name = owner?.accountName || "default login";
+    const name = owner?.accountName || (owner?.agentId && owner.agentId !== "claude" ? owner.agentId[0].toUpperCase() + owner.agentId.slice(1) : "default login");
     if (!groups.has(name) || groups.get(name).observedAt < one.usage.observedAt) groups.set(name, one.usage);
   }
   const meter = (label, window) => {
@@ -1123,7 +1163,7 @@ function usageCard() {
   };
   const tokens = machine.usage?.tokens, counted = node("div", "acct tokens");
   if (tokens) counted.append(...(tokens.today || tokens.total ? [["Today", tokens.today], ["All time", tokens.total]].map(([label, count]) => {
-    const made = Object.assign(node("div", "stat"), { title: `${count.toLocaleString()} tokens ${label === "Today" ? "today" : "in all Claude conversations on this PC"}` });
+    const made = Object.assign(node("div", "stat"), { title: `${count.toLocaleString()} tokens ${label === "Today" ? "today" : "in all conversations on this PC"}` });
     made.append(node("strong", "", shortCount(count)), node("small", "", label));
     return made;
   }) : [node("small", "counting", "Counting tokens...")]));
@@ -1252,7 +1292,7 @@ function lookPart(body) {
 
 async function accountsPart(body) {
   const warn = node("p", "bad"), list = node("div", "rows"), name = typed("Name, for example Claude MAX"), tool = node("select"), folder = typed("Profile folder that holds this login");
-  tool.append(...at().tools.filter((one) => one.agentId !== "shell").map((one) => new Option(one.name, one.agentId)));
+  tool.append(...at().tools.filter((one) => ["claude", "codex"].includes(one.agentId)).map((one) => new Option(one.name, one.agentId)));
   const draw = (accounts) => {
     list.replaceChildren(...accounts.map((one) => line(one.name, `${one.agentId} · ${one.profileDir}`,
       button("Rename", () => act(warn, async () => { const next = await ask("Rename account", { value: one.name, yes: "Rename" }); if (next && next !== one.name) draw(await api("/v1/accounts/rename", { id: one.id, name: next })); })),
@@ -1471,7 +1511,7 @@ const KEYS = {
   ],
   "In a terminal": [
     ["Ctrl+C", "Copy the selected text; with nothing selected it interrupts the program", (event, key, one) => event.ctrlKey && key === "c" && one.term.hasSelection(), (one) => copy(one.term)],
-    ["Ctrl+V", "Paste", (event, key) => event.ctrlKey && key === "v"],
+    ["Ctrl+V", "Paste; a copied image or screenshot is saved and pasted as its file path", (event, key) => event.ctrlKey && key === "v"],
     ["Ctrl+A", "Select the whole prompt", (event, key) => event.ctrlKey && !event.shiftKey && key === "a", (one) => one.select(true)],
     ["Backspace or Delete after Ctrl+A", "Clear the whole prompt, however many lines it has", (event, key, one) => one.selected && (key === "backspace" || key === "delete"), (one) => { one.clear(); one.select(false); }],
     ["Typing after Ctrl+A", "Replace the prompt with what you type"],

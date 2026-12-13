@@ -9,6 +9,7 @@ use std::{
 };
 
 const USAGE_KEYS: [&str; 4] = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"];
+const AGY_KEYS: [&str; 3] = ["input_tokens", "output_tokens", "cache_read_tokens"];
 const SEEN_DAYS: u64 = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -66,27 +67,53 @@ impl TokenCount {
         file.read_to_end(&mut fresh).ok()?;
         let whole = fresh.iter().rposition(|byte| *byte == b'\n').map_or(0, |last| last + 1);
         for line in fresh[..whole].split(|byte| *byte == b'\n') {
-            self.record(line, today);
+            self.record(&key, line, today);
         }
         self.stored.offsets.insert(key, offset + whole as u64);
         Some(whole > 0)
     }
 
-    fn record(&mut self, line: &[u8], today: NaiveDate) -> Option<()> {
-        if !line.windows(7).any(|part| part == b"\"usage\"") {
+    fn record(&mut self, key: &str, line: &[u8], today: NaiveDate) -> Option<()> {
+        let claude = line.windows(7).any(|part| part == b"\"usage\"");
+        let antigravity = !claude && line.windows(18).any(|part| part == b"\"PLANNER_RESPONSE\"");
+        if !claude && !antigravity {
             return None;
         }
         let entry: Value = serde_json::from_slice(line).ok()?;
-        let usage = entry["message"]["usage"].as_object().filter(|_| entry["type"] == "assistant")?;
-        let id = entry["message"]["id"].as_str()?.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+        let (id, day, tokens) = if claude {
+            let usage = entry["message"]["usage"].as_object().filter(|_| entry["type"] == "assistant")?;
+            let id = fnv(entry["message"]["id"].as_str()?.as_bytes());
+            let day = parse_day(entry["timestamp"].as_str(), today);
+            let tokens = USAGE_KEYS.iter().filter_map(|key| usage.get(*key)?.as_u64()).sum::<u64>();
+            (id, day, tokens)
+        } else {
+            if entry["type"] != "PLANNER_RESPONSE" {
+                return None;
+            }
+            let step = entry["step_index"].as_u64()?;
+            let id = fnv(format!("{key}:{step}").as_bytes());
+            let day = parse_day(entry["created_at"].as_str(), today);
+            let tokens = AGY_KEYS.iter().filter_map(|key| entry.get(*key)?.as_u64()).sum::<u64>();
+            if tokens == 0 {
+                return None;
+            }
+            (id, day, tokens)
+        };
         if !self.seen.insert(id) {
             return None;
         }
-        let day = entry["timestamp"].as_str().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map_or(today, |at| at.with_timezone(&Local).date_naive());
-        *self.stored.days.entry(day).or_default() += USAGE_KEYS.iter().filter_map(|key| usage.get(*key)?.as_u64()).sum::<u64>();
+        *self.stored.days.entry(day).or_default() += tokens;
         self.stored.seen.entry(day).or_default().push(id);
         Some(())
     }
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn parse_day(at: Option<&str>, fallback: NaiveDate) -> NaiveDate {
+    at.and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map_or(fallback, |at| at.with_timezone(&Local).date_naive())
 }
 
 pub fn short(number: u64) -> String {
@@ -147,6 +174,19 @@ mod tests {
         assert_eq!(stored["offsets"][first.display().to_string()], fs::metadata(&first).unwrap().len());
         assert!(stored["seen"].get("2026-01-02").is_none());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn scan_counts_antigravity_transcripts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cache, log) = (dir.path().join("tokens.json"), dir.path().join("transcript.jsonl"));
+        let now = Local::now().to_rfc3339();
+        let mut count = TokenCount::open(&cache);
+        append(&log, &(json!({ "step_index": 0, "type": "USER_INPUT", "created_at": now }).to_string() + "\n"));
+        append(&log, &(json!({ "step_index": 1, "type": "PLANNER_RESPONSE", "created_at": now, "input_tokens": 1000, "cache_read_tokens": 250, "output_tokens": 50 }).to_string() + "\n"));
+        append(&log, &(json!({ "step_index": 2, "type": "PLANNER_RESPONSE", "created_at": "2026-01-02T12:00:00Z", "input_tokens": 500, "cache_read_tokens": 0, "output_tokens": 100 }).to_string() + "\n"));
+        assert_eq!(count.scan(&[log.clone()]), Totals { today: 1300, total: 1900 });
+        assert_eq!(count.scan(&[log.clone()]), Totals { today: 1300, total: 1900 });
     }
 
     #[test]

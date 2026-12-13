@@ -58,6 +58,7 @@ pub trait Host: Send + Sync {
 pub struct Browser {
     host: Box<dyn Host>,
     used: Mutex<HashMap<String, Instant>>,
+    asks: Mutex<HashMap<String, Value>>,
 }
 
 type Answer = Result<Value, String>;
@@ -77,11 +78,13 @@ fn target(input: &Value) -> Result<Map<String, Value>, String> {
 
 impl Browser {
     pub fn new(host: Box<dyn Host>) -> Self {
-        Self { host, used: Mutex::default() }
+        Self { host, used: Mutex::default(), asks: Mutex::default() }
     }
 
     pub fn close_idle(&self, idle: Duration) -> Vec<String> {
-        let quiet: Vec<String> = self.used.lock().unwrap().iter().filter(|(_, at)| at.elapsed() >= idle).map(|(workspace, _)| workspace.clone()).collect();
+        let asked = self.asks.lock().unwrap();
+        let quiet: Vec<String> = self.used.lock().unwrap().iter().filter(|(workspace, at)| at.elapsed() >= idle && !asked.contains_key(*workspace)).map(|(workspace, _)| workspace.clone()).collect();
+        drop(asked);
         let stale: Vec<String> = quiet.into_iter().filter(|workspace| !self.host.tabs(workspace).visible).collect();
         for workspace in &stale {
             self.used.lock().unwrap().remove(workspace);
@@ -96,7 +99,23 @@ impl Browser {
             let page = Page { host: self.host.as_ref(), workspace, tab: id.clone() }.evaluate("({ url: location.href, title: document.title })").unwrap_or_default();
             json!({ "id": id, "url": page["url"], "title": page["title"], "active": tabs.active.as_ref() == Some(id) })
         };
-        Ok(json!({ "open": !tabs.ids.is_empty(), "visible": tabs.visible, "activeTab": tabs.active, "tabs": tabs.ids.iter().map(describe).collect::<Vec<_>>(), "dialogs": tabs.dialogs, "downloads": tabs.downloads }))
+        Ok(json!({ "open": !tabs.ids.is_empty(), "visible": tabs.visible, "activeTab": tabs.active, "tabs": tabs.ids.iter().map(describe).collect::<Vec<_>>(), "dialogs": tabs.dialogs, "downloads": tabs.downloads, "ask": self.asks.lock().unwrap().get(workspace) }))
+    }
+
+    fn ask(&self, workspace: &str, input: &Value) -> Answer {
+        match input["op"].as_str().unwrap_or("open") {
+            "open" => {
+                let reason = input["reason"].as_str().filter(|reason| !reason.trim().is_empty()).ok_or("ask needs a reason, like \"Log in to GitHub\"")?;
+                if input.get("url").is_some() {
+                    self.page(workspace, input)?.navigate(&json!({ "url": input["url"], "waitUntil": "none" }))?;
+                }
+                let ask = json!({ "reason": reason, "url": input["url"], "from": input["from"], "fromName": input["fromName"], "at": input["at"] });
+                self.asks.lock().unwrap().insert(workspace.to_owned(), ask);
+                self.state(workspace)
+            }
+            "done" | "cancel" => Ok(json!({ "closed": self.asks.lock().unwrap().remove(workspace), "op": input["op"] })),
+            other => Err(format!("ask op is open, done or cancel, not {other}")),
+        }
     }
 
     fn page<'a>(&'a self, workspace: &'a str, input: &Value) -> Result<Page<'a>, String> {
@@ -147,8 +166,10 @@ impl Browser {
             "tab" => return self.tab(workspace, input),
             "show" | "hide" => return self.host.show(workspace, action == "show").and_then(|()| done()),
             "dialog" => return self.host.dialog(workspace, input),
+            "ask" => return self.ask(workspace, input),
             "close" => {
                 self.used.lock().unwrap().remove(workspace);
+                self.asks.lock().unwrap().remove(workspace);
                 self.host.close(workspace);
                 return done();
             }
@@ -584,10 +605,10 @@ mod tests {
     #[test]
     fn state_does_not_open_a_browser_and_navigate_waits_for_the_new_page() {
         let (browser, recorded) = browser();
-        assert_eq!(run(&browser, json!({})), json!({ "open": false, "visible": false, "activeTab": null, "tabs": [], "dialogs": [], "downloads": [] }));
+        assert_eq!(run(&browser, json!({})), json!({ "open": false, "visible": false, "activeTab": null, "tabs": [], "dialogs": [], "downloads": [], "ask": null }));
         assert!(recorded.calls.lock().unwrap().is_empty());
         let state = run(&browser, json!({ "action": "navigate", "url": "https://a.test/" }));
-        assert_eq!(state, json!({ "open": true, "visible": false, "activeTab": "1", "tabs": [{ "id": "1", "url": "https://a.test/1", "title": "A", "active": true }], "dialogs": [], "downloads": [] }));
+        assert_eq!(state, json!({ "open": true, "visible": false, "activeTab": "1", "tabs": [{ "id": "1", "url": "https://a.test/1", "title": "A", "active": true }], "dialogs": [], "downloads": [], "ask": null }));
         assert_eq!(*recorded.polls.lock().unwrap(), 3);
         assert_eq!(sent(&recorded, "Page.navigate"), [json!({ "url": "https://a.test/" })]);
 
@@ -735,6 +756,13 @@ mod tests {
         run(&browser, json!({ "action": "show" }));
         assert!(browser.close_idle(Duration::ZERO).is_empty());
         run(&browser, json!({ "action": "hide" }));
+        assert!(fails(&browser, json!({ "action": "ask" })).contains("needs a reason"));
+        let asked = run(&browser, json!({ "action": "ask", "reason": "Log in", "url": "https://a.test/login", "from": "s1" }));
+        assert_eq!((&asked["ask"]["reason"], &asked["ask"]["from"]), (&json!("Log in"), &json!("s1")));
+        assert_eq!(sent(&recorded, "Page.navigate"), [json!({ "url": "https://a.test/login" })]);
+        assert!(browser.close_idle(Duration::ZERO).is_empty());
+        assert_eq!(run(&browser, json!({ "action": "ask", "op": "done" }))["closed"]["from"], "s1");
+        assert_eq!(run(&browser, json!({}))["ask"], Value::Null);
         assert_eq!(browser.close_idle(Duration::ZERO), ["ws"]);
         assert_eq!(run(&browser, json!({}))["open"], false);
     }

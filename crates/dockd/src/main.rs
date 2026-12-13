@@ -1,13 +1,14 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 use axum::{
+    body::Bytes,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, Request, State,
+        DefaultBodyLimit, Query, Request, State,
     },
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},
-        StatusCode,
+        HeaderMap, StatusCode,
     },
     middleware::{self, Next},
     response::{
@@ -56,9 +57,11 @@ const DEFAULT_WAIT_SECONDS: u64 = 120;
 const SYSTEM_PROMPT_LIMIT: usize = 200_000;
 const HISTORY_CAP_BYTES: u64 = 4 << 20;
 const ATTACH_HISTORY_BYTES: usize = 256 << 10;
+const PASTE_LIMIT: usize = 32 << 20;
+const PASTE_KEEP: Duration = Duration::from_secs(86_400);
 const FIRST_NAMES: [&str; 16] = ["Avery", "Caleb", "Elias", "Ivy", "Leo", "Maya", "Nora", "Owen", "Ruby", "Theo", "Vera", "Zoe", "Felix", "Lily", "Finn", "Aria"];
 const LAST_NAMES: [&str; 16] = ["Hayes", "Taylor", "Morris", "Harris", "Miller", "Hill", "Clark", "Walker", "Lane", "Baker", "James", "Young", "Gray", "Foster", "Kelly", "Bennett"];
-const ENDPOINTS: [&str; 24] = [
+const ENDPOINTS: [&str; 28] = [
     "GET /v1/accounts, POST /v1/accounts {name, agentId: claude|codex, profileDir}",
     "GET /v1/skills, POST /v1/skills [skill folders]",
     "GET /v1/mcp (hub status; the owner also sees definitions), POST /v1/mcp {name: server definition}",
@@ -82,6 +85,10 @@ const ENDPOINTS: [&str; 24] = [
     "GET /v1/terminal?id=ID&lines=N (no id: your own)",
     "GET /v1/terminal/wait?id=ID&timeout=120",
     "POST /v1/terminal/input {toSessionId?, text?, keys?, submit?}",
+    "POST /v1/terminal/image?id=ID (body: image bytes; saved to a temp file on this machine, returns {path})",
+    "GET /v1/browser (your workspace's browser: tabs, dialogs, downloads, ask), POST /v1/browser {action: navigate|snapshot|click|dblclick|hover|type|key|scroll|drag|mouse|select|check|upload|emulate|clear|evaluate|wait|tab|show|hide|dialog|ask|close, tabId?, newTab?, ...}; aim with ref (from a snapshot), selector, text or x and y",
+    "POST /v1/browser {action: ask, reason, url?}: asks the owner to log in or solve something in the browser; end your turn and a message arrives when they click Done or Cancel",
+    "GET /v1/browser/snapshot?maxChars=20000&max=400 (page text + elements with refs), GET /v1/browser/screenshot (PNG)",
     "GET /v1/terminal/ws?id=ID&token=TOKEN (WebSocket: screen snapshot, then live bytes; send bytes to type, {\"cols\",\"rows\"} to resize)",
 ];
 
@@ -173,6 +180,8 @@ struct SessionRecord {
     ended_reason: Option<String>,
     #[serde(default)]
     transcript: Option<PathBuf>,
+    #[serde(default)]
+    conversation_id: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -327,7 +336,11 @@ impl App {
                 workspace_name: workspace.name.clone(),
                 workspace_folder: workspace.folder.clone(),
                 working_folder: record.working_folder.clone(),
-                resume: record.transcript.as_ref().filter(|file| resume && file.is_file()).and_then(|file| Some(file.file_stem()?.to_str()?.to_owned())),
+                resume: if resume {
+                    record.conversation_id.clone().or_else(|| record.transcript.as_ref().filter(|file| file.is_file()).and_then(|file| Some(file.file_stem()?.to_str()?.to_owned())))
+                } else {
+                    None
+                },
                 profile_dir: account.map(|account| account.profile_dir.clone()),
                 model: record.model.clone(),
                 system_prompt: record.system_prompt.clone(),
@@ -382,7 +395,10 @@ impl App {
         roots.dedup();
         let mut transcripts = Vec::new();
         for root in roots {
-            transcripts_under(&root.join("projects"), &mut transcripts);
+            transcripts_under(&root.join("projects"), &mut transcripts, None);
+        }
+        if let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+            transcripts_under(&PathBuf::from(home).join(".gemini").join("antigravity-cli").join("brain"), &mut transcripts, Some("transcript.jsonl"));
         }
         let Ok(mut count) = self.tokens.0.try_lock() else { return };
         let totals = count.scan(&transcripts);
@@ -459,10 +475,16 @@ impl App {
                 session.ended_reason = exits.iter().find(|(id, _)| *id == session.id).and_then(|(_, code)| *code).map(|code| format!("exited with code {code}"));
                 changed = true;
             }
-            let transcript = self.usage(&session.id).and_then(|usage| usage.transcript).map(PathBuf::from);
-            if transcript.is_some() && transcript != session.transcript {
-                session.transcript = transcript;
-                changed = true;
+            if let Some(usage) = self.usage(&session.id) {
+                let transcript = usage.transcript.map(PathBuf::from);
+                if transcript.is_some() && transcript != session.transcript {
+                    session.transcript = transcript;
+                    changed = true;
+                }
+                if usage.conversation_id.is_some() && usage.conversation_id != session.conversation_id {
+                    session.conversation_id = usage.conversation_id;
+                    changed = true;
+                }
             }
         }
         if changed {
@@ -630,6 +652,26 @@ async fn history(State(app): State<App>, Extension(caller): Extension<Caller>, Q
     Ok(([(CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
+async fn paste_image(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<TerminalQuery>, headers: HeaderMap, body: Bytes) -> Reply {
+    app.record(&app.target(&caller, query.id)?)?;
+    let folder = app.data_dir.join("pastes");
+    fs::create_dir_all(&folder).map_err(broken)?;
+    for old in fs::read_dir(&folder).map_err(broken)?.flatten() {
+        if old.metadata().and_then(|meta| meta.modified()).is_ok_and(|time| time.elapsed().unwrap_or_default() > PASTE_KEEP) {
+            let _ = fs::remove_file(old.path());
+        }
+    }
+    let extension = match headers.get(CONTENT_TYPE).and_then(|kind| kind.to_str().ok()) {
+        Some("image/jpeg") => "jpg",
+        Some("image/gif") => "gif",
+        Some("image/webp") => "webp",
+        _ => "png",
+    };
+    let file = folder.join(format!("{}.{extension}", new_id()));
+    fs::write(&file, &body).map_err(broken)?;
+    Ok(Json(json!({ "path": file })))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BrowserQuery {
@@ -658,9 +700,22 @@ async fn browser_state(State(app): State<App>, Extension(caller): Extension<Call
     browse(&app, browser_workspace(&app, &caller, query.workspace_id.as_deref())?, json!({ "action": "state" })).await
 }
 
-async fn browser_command(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<BrowserQuery>, Json(command): Json<Value>) -> Reply {
+async fn browser_command(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<BrowserQuery>, Json(mut command): Json<Value>) -> Reply {
     let workspace = browser_workspace(&app, &caller, command["workspaceId"].as_str().or(query.workspace_id.as_deref()))?;
-    browse(&app, workspace, command).await
+    let asking = command["action"] == "ask";
+    if let (true, Some(id)) = (asking, &caller.0) {
+        command["from"] = json!(id);
+        command["fromName"] = json!(app.record(id)?.name);
+        command["at"] = json!(now());
+    }
+    let answer = browse(&app, workspace, command).await?;
+    let closed = &answer["closed"];
+    if let (true, None, Some(from)) = (asking, &caller.0, closed["from"].as_str()) {
+        let reason = closed["reason"].as_str().unwrap_or_default();
+        let text = if answer["op"] == "done" { format!("[Browser] The owner finished your request in the workspace browser: {reason}. Carry on.") } else { format!("[Browser] The owner declined your browser request: {reason}.") };
+        delivery::tell(&app, from.to_owned(), text)?;
+    }
+    Ok(answer)
 }
 
 async fn browser_snapshot(State(app): State<App>, Extension(caller): Extension<Caller>, Query(query): Query<BrowserQuery>) -> Reply {
@@ -949,6 +1004,7 @@ async fn create_session(State(app): State<App>, Json(input): Json<NewSession>) -
         account_id: input.account_id.filter(|_| input.provider_id.is_none()),
         provider_id: input.provider_id.filter(|_| input.agent_id == "claude"),
         transcript: None,
+        conversation_id: None,
         id,
     };
     app.launch(&record, false)?;
@@ -1167,12 +1223,12 @@ async fn type_line(terminal: &Terminal, text: &str) -> io::Result<()> {
     terminal.write(b"\r")
 }
 
-fn transcripts_under(folder: &Path, found: &mut Vec<PathBuf>) {
+fn transcripts_under(folder: &Path, found: &mut Vec<PathBuf>, only_name: Option<&str>) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
         match entry.file_type() {
-            Ok(kind) if kind.is_dir() => transcripts_under(&path, found),
-            Ok(_) if path.extension().is_some_and(|extension| extension == "jsonl") => found.push(path),
+            Ok(kind) if kind.is_dir() => transcripts_under(&path, found, only_name),
+            Ok(_) if only_name.map_or_else(|| path.extension().is_some_and(|extension| extension == "jsonl"), |name| path.file_name().is_some_and(|file| file == name)) => found.push(path),
             _ => {}
         }
     }
@@ -1203,6 +1259,7 @@ fn router(app: App) -> Router {
         .route("/v1/terminal", get(terminal))
         .route("/v1/terminal/wait", get(terminal_wait))
         .route("/v1/terminal/input", post(terminal_input))
+        .route("/v1/terminal/image", post(paste_image).layer(DefaultBodyLimit::max(PASTE_LIMIT)))
         .route("/v1/terminal/ws", get(terminal_ws))
         .route("/v1/accounts", get(accounts).post(create_account))
         .route("/v1/skills", get(skills).post(set_skills))
@@ -1210,7 +1267,7 @@ fn router(app: App) -> Router {
         .route("/v1/machines", get(machines).post(set_machines))
         .route("/v1/machines/probe", post(probe_machine))
         .route("/v1/remote/{machine}/v1/terminal/ws", get(relay::terminal))
-        .route("/v1/remote/{machine}/{*path}", axum::routing::any(relay::forward))
+        .route("/v1/remote/{machine}/{*path}", axum::routing::any(relay::forward).layer(DefaultBodyLimit::max(PASTE_LIMIT)))
         .route("/v1/providers", get(providers).post(set_provider))
         .route("/v1/providers/delete", post(delete_provider))
         .route("/v1/mcp", get(mcp).post(set_mcp))
@@ -1248,7 +1305,9 @@ fn main() {
         }
         Some(TURN_HOOK_ARG) => {
             if let Some(kind) = args.get(2) {
-                let _ = turn_hook(kind, io::stdin(), |key| env::var(key).ok());
+                if turn_hook(kind, io::stdin(), |key| env::var(key).ok()).unwrap_or(false) {
+                    println!("{{}}");
+                }
             }
             return;
         }

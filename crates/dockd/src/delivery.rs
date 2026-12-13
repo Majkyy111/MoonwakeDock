@@ -36,8 +36,11 @@ fn sender(app: &App, caller: &Caller) -> Result<Sender, crate::Failure> {
 
 fn send(app: &App, caller: &Caller, input: Outgoing, kind: Kind) -> Reply {
     let to = app.target(caller, input.to_session_id)?;
+    let from_agent = caller.0.is_some();
     let mode = match (input.mode.as_deref(), &kind) {
         _ if to == OWNER => Mode::Inbox,
+        (Some("inbox"), _) => Mode::Inbox,
+        _ if from_agent => Mode::WhenIdle,
         (Some("now"), _) | (None, Kind::Message) => Mode::Now,
         (Some("when-idle"), _) | (None, Kind::Prompt) => Mode::WhenIdle,
         (Some("inbox"), _) => Mode::Inbox,
@@ -84,6 +87,10 @@ async fn route(app: &App, caller: &Caller, mut input: Outgoing, kind: Kind) -> R
     } else {
         Err(failure(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer["error"].as_str().unwrap_or("the other PC refused it").to_owned()))
     }
+}
+
+pub fn tell(app: &App, to: String, text: String) -> Result<(), crate::Failure> {
+    send(app, &Caller(None), Outgoing { to_session_id: Some(to), text, mode: Some("when-idle".into()), send_at: None, machine: None }, Kind::Message).map(drop)
 }
 
 pub async fn prompt(State(app): State<App>, Extension(caller): Extension<Caller>, Json(input): Json<Outgoing>) -> Reply {

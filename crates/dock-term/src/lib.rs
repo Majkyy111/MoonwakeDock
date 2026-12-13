@@ -228,7 +228,7 @@ pub fn keys_to_bytes(keys: &[String]) -> Result<Vec<u8>, String> {
 }
 
 static NEEDS_USER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)do you want to|would you like to|[\[(]y/n[\])]|esc to cancel|enter to (select|confirm)|press enter to continue|allow (once|always)|^\s*❯\s*1\.\s*yes").unwrap()
+    Regex::new(r"(?im)do you want to|would you like to|[\[(]y/n[\])]|esc to cancel|enter to (select|confirm)|press enter to continue|allow (once|always)|do you trust|authorization code|^\s*❯\s*1\.\s*yes").unwrap()
 });
 
 pub fn needs_user(screen: &str) -> bool {
